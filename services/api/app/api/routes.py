@@ -1,12 +1,15 @@
+from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from clipforge.acquisition.url_safety import UnsafeSourceUrl, validate_source_url
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.database import get_session
-from app.models import JobStatus, ProcessingJob, Project
+from app.models import JobStatus, ProcessingJob, Project, SourceStatus, SourceType, SourceVideo
 from app.schemas import (
     DashboardRead,
     JobCreate,
@@ -14,8 +17,22 @@ from app.schemas import (
     ProjectCreate,
     ProjectRead,
     ProjectUpdate,
+    SourceRead,
+    UploadInitialize,
+    UrlSourceCreate,
 )
 from app.services.jobs import InvalidJobTransition, transition_job
+from app.services.sources import (
+    cancel_source_task,
+    finish_upload,
+    is_supported_video_file,
+    register_upload,
+    run_url_acquisition,
+    source_destination,
+    source_path,
+    source_stage_path,
+    source_task_active,
+)
 
 router = APIRouter()
 Database = Annotated[Session, Depends(get_session)]
@@ -60,6 +77,19 @@ def delete_project(project_id: UUID, session: Database) -> Response:
     project = session.get(Project, str(project_id))
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    sources = list(
+        session.scalars(select(SourceVideo).where(SourceVideo.project_id == str(project_id)))
+    )
+    for source in sources:
+        cancel_source_task(source.id)
+        if source.stored_path:
+            source_path(source.stored_path).unlink(missing_ok=True)
+        if not source_task_active(source.id):
+            source_stage_path(source.id).unlink(missing_ok=True)
+            for staged in source_stage_path(source.id).parent.glob(
+                f"{source_stage_path(source.id).name}.*"
+            ):
+                staged.unlink(missing_ok=True)
     session.delete(project)
     session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -70,11 +100,199 @@ def create_job(payload: JobCreate, session: Database) -> ProcessingJob:
     project_id = str(payload.project_id)
     if session.get(Project, project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    job = ProcessingJob(project_id=project_id, status=JobStatus.PENDING, progress=0)
+    source_id = str(payload.source_id) if payload.source_id else None
+    if source_id:
+        source = session.get(SourceVideo, source_id)
+        if source is None or source.project_id != project_id:
+            raise HTTPException(status_code=404, detail="Source not found in this project")
+        if source.status != SourceStatus.READY:
+            raise HTTPException(
+                status_code=409, detail="Source must be ready before creating a job"
+            )
+    job = ProcessingJob(
+        project_id=project_id, source_id=source_id, status=JobStatus.PENDING, progress=0
+    )
     session.add(job)
     session.commit()
     session.refresh(job)
     return job
+
+
+@router.post("/sources/uploads", response_model=SourceRead, status_code=status.HTTP_201_CREATED)
+def initialize_upload(payload: UploadInitialize, session: Database) -> SourceVideo:
+    if session.get(Project, str(payload.project_id)) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    filename = Path(payload.filename.replace("\\", "/")).name.strip()
+    suffix = Path(filename).suffix.casefold()
+    if not filename or any(ord(char) < 32 for char in filename):
+        raise HTTPException(status_code=422, detail="Enter a valid video filename")
+    if suffix not in {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}:
+        raise HTTPException(status_code=415, detail="Supported formats: MP4, MOV, MKV, WebM, AVI")
+    maximum = settings.max_upload_mb * 1024 * 1024
+    if payload.file_size > maximum:
+        raise HTTPException(status_code=413, detail="Video exceeds the configured upload limit")
+    source = SourceVideo(
+        project_id=str(payload.project_id),
+        source_type=SourceType.UPLOAD,
+        status=SourceStatus.UPLOADING,
+        original_filename=filename[:255],
+        file_size=payload.file_size,
+        bytes_received=0,
+    )
+    session.add(source)
+    session.commit()
+    session.refresh(source)
+    source_stage_path(source.id).parent.mkdir(parents=True, exist_ok=True)
+    return source
+
+
+@router.put("/sources/{source_id}/content", response_model=SourceRead)
+async def upload_source_content(
+    source_id: UUID, request: Request, session: Database
+) -> SourceVideo:
+    source = session.get(SourceVideo, str(source_id))
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.status != SourceStatus.UPLOADING:
+        raise HTTPException(status_code=409, detail="Source is not waiting for an upload")
+    content_length = request.headers.get("content-length")
+    try:
+        if content_length and int(content_length) != source.file_size:
+            raise HTTPException(
+                status_code=400, detail="Upload size did not match the initialized size"
+            )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Invalid content length") from error
+
+    stage = source_stage_path(source.id)
+    cancellation = register_upload(str(source_id))
+    received = 0
+    try:
+        with stage.open("wb") as output:
+            async for chunk in request.stream():
+                if not chunk:
+                    continue
+                session.refresh(source, attribute_names=["status"])
+                if source.status == SourceStatus.CANCELLED or cancellation.is_set():
+                    raise UploadCancelled
+                received += len(chunk)
+                if received > source.file_size or received > settings.max_upload_mb * 1024 * 1024:
+                    raise HTTPException(
+                        status_code=413, detail="Upload exceeded the declared size limit"
+                    )
+                output.write(chunk)
+                if received - source.bytes_received >= 1024 * 1024:
+                    source.bytes_received = received
+                    session.commit()
+        if received != source.file_size:
+            raise HTTPException(status_code=400, detail="Upload ended before the declared size")
+        session.refresh(source, attribute_names=["status"])
+        if source.status == SourceStatus.CANCELLED or cancellation.is_set():
+            raise UploadCancelled
+        if not is_supported_video_file(
+            stage, Path(source.original_filename or "").suffix.casefold()
+        ):
+            raise HTTPException(
+                status_code=415, detail="Uploaded file is not a supported video container"
+            )
+        destination, relative = source_destination(
+            source, Path(source.original_filename or "video.mp4").suffix.casefold()
+        )
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        stage.replace(destination)
+        source.status = SourceStatus.READY
+        source.stored_path = relative
+        source.bytes_received = received
+        source.error_message = None
+        session.commit()
+        session.refresh(source)
+        return source
+    except UploadCancelled:
+        stage.unlink(missing_ok=True)
+        raise HTTPException(status_code=409, detail="Upload was cancelled") from None
+    except Exception as error:
+        stage.unlink(missing_ok=True)
+        source = session.get(SourceVideo, str(source_id))
+        if source and source.status != SourceStatus.CANCELLED:
+            source.status = SourceStatus.FAILED
+            source.bytes_received = 0
+            source.error_message = str(getattr(error, "detail", error))[:1000]
+            session.commit()
+        raise
+    finally:
+        finish_upload(str(source_id))
+
+
+class UploadCancelled(Exception):
+    pass
+
+
+@router.post("/sources/url", response_model=SourceRead, status_code=status.HTTP_202_ACCEPTED)
+def create_url_source(
+    payload: UrlSourceCreate,
+    background_tasks: BackgroundTasks,
+    session: Database,
+) -> SourceVideo:
+    if session.get(Project, str(payload.project_id)) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        safe_url = validate_source_url(payload.url)
+    except UnsafeSourceUrl as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    source = SourceVideo(
+        project_id=str(payload.project_id),
+        source_type=SourceType.URL,
+        status=SourceStatus.ACQUIRING,
+        source_url=safe_url,
+        file_size=0,
+        bytes_received=0,
+    )
+    session.add(source)
+    session.commit()
+    session.refresh(source)
+    background_tasks.add_task(run_url_acquisition, source.id, safe_url)
+    return source
+
+
+@router.get("/sources", response_model=list[SourceRead])
+def list_sources(session: Database, project_id: UUID) -> list[SourceVideo]:
+    if session.get(Project, str(project_id)) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return list(
+        session.scalars(
+            select(SourceVideo)
+            .where(SourceVideo.project_id == str(project_id))
+            .order_by(SourceVideo.created_at.desc())
+        )
+    )
+
+
+@router.get("/sources/{source_id}", response_model=SourceRead)
+def get_source(source_id: UUID, session: Database) -> SourceVideo:
+    source = session.get(SourceVideo, str(source_id))
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    return source
+
+
+@router.post("/sources/{source_id}/cancel", response_model=SourceRead)
+def cancel_source(source_id: UUID, session: Database) -> SourceVideo:
+    source = session.get(SourceVideo, str(source_id))
+    if source is None:
+        raise HTTPException(status_code=404, detail="Source not found")
+    if source.status not in {SourceStatus.UPLOADING, SourceStatus.ACQUIRING}:
+        raise HTTPException(status_code=409, detail="Source is not being acquired")
+    cancel_source_task(source.id)
+    source.status = SourceStatus.CANCELLED
+    source.error_message = None
+    session.commit()
+    session.refresh(source)
+    if not source_task_active(source.id):
+        stage = source_stage_path(source.id)
+        stage.unlink(missing_ok=True)
+        for staged in stage.parent.glob(f"{stage.name}.*"):
+            staged.unlink(missing_ok=True)
+    return source
 
 
 @router.get("/jobs", response_model=list[JobRead])
@@ -144,8 +362,8 @@ def capabilities() -> dict[str, object]:
     return {
         "project_management": True,
         "persistent_jobs": True,
-        "source_upload": False,
-        "url_download": False,
+        "source_upload": True,
+        "url_download": True,
         "transcription": False,
         "clip_discovery": False,
         "rendering": False,

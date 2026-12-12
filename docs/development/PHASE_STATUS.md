@@ -52,6 +52,45 @@ uv uses `.uv-cache` because the default cache under the user profile is inaccess
 - One deprecation warning comes from the installed Starlette TestClient integration with httpx.
 - `.git` is read-only in the managed workspace. The tracked build cache was removed from the index with the approved command; no commit was created.
 
-## Phase 2 prerequisites
+## Phase 2: Secure source acquisition
 
-Phase 2 can begin with upload and safe URL acquisition behind the worker acquisition adapter. Add source metadata/migrations and upload progress/cancellation before connecting yt-dlp. FFmpeg remains a separate machine prerequisite and should be installed/verified before media rendering work.
+**Status:** COMPLETE for local upload and mocked URL acquisition acceptance. Live public-site extraction was not exercised.
+
+### Delivered
+
+- Added `source_videos` persistence and Alembic revision `0002_sources`, including a nullable source foreign key for processing jobs.
+- Added local source upload initialization, bounded streaming upload, per-source byte progress, cancellation, and cleanup of partial files.
+- Validated supported video filename/container signatures and configured size limits before moving files into `CLIPFORGE_STORAGE_DIR`.
+- Added source list/detail APIs and job-to-ready-source validation. Project deletion removes source files and metadata.
+- Added HTTPS URL validation and DNS checks; URL downloads use the pinned yt-dlp adapter, retries, timeouts, size limits, progress hooks, and cancellation.
+- Added a temporary loopback CONNECT proxy that checks and pins each HTTPS destination to a globally routable IP, including redirected/CDN requests.
+- Added a source intake UI with upload progress/cancellation, URL import status, and failure reporting.
+- API startup marks unfinished acquisitions failed and removes partial files after a restart.
+- Pinned `yt-dlp[default]==2026.12.6`; upstream metadata lists Python >=3.11, Windows-compatible pure Python packaging, and Unlicense. See [Dependency Validation](../operations/DEPENDENCY_VALIDATION.md).
+
+### Verification
+
+| Command/check | Result |
+| --- | --- |
+| `uv --cache-dir .uv-cache run pytest --basetemp .pytest_cache/phase2-finalaccept` | 22 passed, 1 upstream Starlette/httpx deprecation warning |
+| `uv --cache-dir .uv-cache run ruff check .` | Passed |
+| `uv --cache-dir .uv-cache run ruff format --check .` | Passed |
+| `pnpm.cmd --filter @clipforge/web lint` | Passed |
+| `pnpm.cmd --filter @clipforge/web typecheck` | Passed |
+| `pnpm.cmd --filter @clipforge/web build` | Passed; static dashboard route generated |
+| `pnpm.cmd --filter @clipforge/web test:e2e` | 3 passed; project/job UI, API failure state, video upload, and HTTP URL rejection |
+| Alembic migration tests | Passed on fresh and legacy SQLite databases with `0002_sources` |
+| yt-dlp adapter tests | Passed with a local fake downloader; no public-site download was run |
+
+### Known limitations
+
+- URL extraction runs as an in-memory FastAPI background task. Restart recovery reports it failed; the task is not resumed automatically.
+- The media file check validates extension and container signature, not full decode integrity. FFprobe validation remains future work.
+- FFmpeg is not installed. Sources requiring separate audio/video streams cannot be merged until it is installed; the adapter currently selects a single-file format.
+- Remote extractor compatibility can change. A live source URL was not tested in this environment.
+- Jobs can reference ready sources but remain pending; transcription, discovery, rendering, and clip export are not part of Phase 2.
+- Starlette emits one upstream httpx TestClient deprecation warning.
+
+## Phase 3 prerequisites
+
+Phase 3 can begin with FFmpeg/FFprobe installation and media probing, then audio extraction/transcription adapters. Keep model installation isolated and retain the local-only processing constraint.

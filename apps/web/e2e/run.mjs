@@ -14,6 +14,7 @@ const apiEnvironment = {
   CLIPFORGE_ENVIRONMENT: "development",
   CLIPFORGE_WEB_ORIGIN: "http://127.0.0.1:3100",
   CLIPFORGE_DATA_DIR: testDataDirectory,
+  CLIPFORGE_STORAGE_DIR: path.join(testDataDirectory, "media"),
   CLIPFORGE_DATABASE_URL: `sqlite:///${databasePath}`
 };
 const webEnvironment = {

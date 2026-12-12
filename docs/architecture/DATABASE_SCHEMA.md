@@ -13,13 +13,30 @@ The API stores metadata in SQLite. Source files, exports, temporary media, and m
 | `created_at` | timestamp | Required |
 | `updated_at` | timestamp | Required |
 
+## `source_videos`
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `id` | UUID text | Primary key |
+| `project_id` | UUID text | Required foreign key; project deletion removes source metadata |
+| `source_type` | enum text | `UPLOAD` or `URL` |
+| `status` | enum text | `UPLOADING`, `ACQUIRING`, `READY`, `FAILED`, or `CANCELLED`; indexed |
+| `original_filename`, `source_url` | text | User file name or validated public HTTPS URL |
+| `stored_path` | relative path | Null until acquisition succeeds; never returned by the API |
+| `title`, `duration_seconds` | text/float | Optional extractor metadata |
+| `file_size`, `bytes_received` | integer | Declared/observed bytes; supports acquisition progress |
+| `error_message` | text | Optional acquisition failure summary |
+| `created_at`, `updated_at` | timestamps | Required; creation time indexed |
+
+Binary data is stored below `CLIPFORGE_STORAGE_DIR`; partial downloads use a private staging directory and are removed when an acquisition fails or is cancelled.
+
 ## `processing_jobs`
 
 | Column | Type | Rules |
 | --- | --- | --- |
 | `id` | UUID text | Primary key |
 | `project_id` | UUID text | Required foreign key to project; deleting a project deletes its job history |
-| `source_id` | UUID text | Nullable until source ingestion exists |
+| `source_id` | UUID text | Optional foreign key to a source; set null if the source is removed |
 | `status` | enum text | `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`; indexed |
 | `current_stage` | text | Null until a worker exists |
 | `progress` | integer | Defaults to 0; database check enforces 0–100 |
@@ -27,8 +44,8 @@ The API stores metadata in SQLite. Source files, exports, temporary media, and m
 | `created_at`, `updated_at` | timestamps | Required; created time indexed |
 | `started_at`, `completed_at` | timestamps | Optional lifecycle times |
 
-Allowed state changes are `PENDING -> RUNNING | CANCELLED | FAILED` and `RUNNING -> COMPLETED | FAILED | CANCELLED`. Terminal states cannot be changed. Completion sets progress to 100. The API only creates pending jobs and allows cancellation; no worker runs in Phase 1.
+Allowed state changes are `PENDING -> RUNNING | CANCELLED | FAILED` and `RUNNING -> COMPLETED | FAILED | CANCELLED`. Terminal states cannot be changed. Completion sets progress to 100. The API creates pending jobs and allows cancellation; media processing remains a later phase.
 
 ## Migrations and recovery
 
-Alembic revision `0001_projects_jobs` creates both tables on a fresh database. It also upgrades the earlier scaffold `projects` table in place, preserving rows while adding description, status, and update time. The API applies pending revisions during startup. SQLite foreign keys and a five-second busy timeout are enabled on API connections.
+Alembic revision `0001_projects_jobs` creates the project/job tables and upgrades the earlier scaffold in place. Revision `0002_sources` creates `source_videos` and adds the optional job foreign key. The API applies pending revisions during startup. SQLite foreign keys and a five-second busy timeout are enabled on API connections.

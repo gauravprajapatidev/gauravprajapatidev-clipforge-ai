@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models import JobStatus
+from app.models import JobStatus, SourceStatus, SourceType
 
 
 class ProjectCreate(BaseModel):
@@ -43,6 +43,36 @@ class ProjectRead(BaseModel):
 
 class JobCreate(BaseModel):
     project_id: UUID
+    source_id: UUID | None = None
+
+
+class UploadInitialize(BaseModel):
+    project_id: UUID
+    filename: str = Field(min_length=1, max_length=255)
+    file_size: int = Field(gt=0)
+
+
+class UrlSourceCreate(BaseModel):
+    project_id: UUID
+    url: str = Field(min_length=1, max_length=4096)
+
+
+class SourceRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    project_id: str
+    source_type: SourceType
+    status: SourceStatus
+    original_filename: str | None
+    source_url: str | None
+    title: str | None
+    duration_seconds: float | None
+    file_size: int
+    bytes_received: int
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
 
 
 class JobRead(BaseModel):

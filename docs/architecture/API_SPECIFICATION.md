@@ -29,6 +29,21 @@ FastAPI publishes OpenAPI at `/openapi.json` and Swagger UI at `/docs` while the
 | GET | `/jobs/{job_id}` | 200 | Returns one job |
 | POST | `/jobs/{job_id}/cancel` | 200 | Cancels pending/running jobs; terminal state conflict is 409; repeated cancellation is safe |
 
+## Sources
+
+| Method | Path | Success | Behavior |
+| --- | --- | --- | --- |
+| POST | `/sources/uploads` | 201 | Initializes a bounded upload session for a project and supported video filename |
+| PUT | `/sources/{source_id}/content` | 200 | Streams raw video bytes to a temporary file, checks size/container, then atomically marks the source ready |
+| POST | `/sources/url` | 202 | Validates a public HTTPS URL and starts a local yt-dlp acquisition task |
+| GET | `/sources?project_id={uuid}` | 200 | Lists sources and acquisition progress for one project |
+| GET | `/sources/{source_id}` | 200 | Returns source metadata and byte progress, without exposing local paths |
+| POST | `/sources/{source_id}/cancel` | 200 | Cancels an upload or URL acquisition while it is active |
+
+Upload bytes stream directly to local storage; initialization declares the size, which must not exceed `CLIPFORGE_MAX_UPLOAD_MB`. Source files stay under `CLIPFORGE_STORAGE_DIR`. URL acquisition requires HTTPS on port 443, rejects credentials/IP literals, and requires all resolved addresses to be globally routable. yt-dlp uses retries, a socket timeout, playlist disabling, a file size limit, and progress hooks. Source status is `UPLOADING`, `ACQUIRING`, `READY`, `FAILED`, or `CANCELLED`.
+
+Job creation accepts an optional `source_id`. When provided, the source must be ready and belong to the same project. It still records a pending job only; no processing worker is started.
+
 Invalid input returns 422, absent records return 404, invalid state transitions return 409. The API binds to loopback by default and only permits loopback bind addresses. CORS allows the single `CLIPFORGE_WEB_ORIGIN`, which must itself use a localhost address.
 
-Source, clip, and settings routes are not yet implemented. The capabilities endpoint reports those features as unavailable.
+Clip and settings routes are not yet implemented. The capabilities endpoint reports processing, transcription, discovery, and rendering as unavailable.

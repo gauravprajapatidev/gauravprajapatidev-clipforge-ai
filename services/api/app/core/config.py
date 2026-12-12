@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
     data_dir: str = "./.clipforge-data"
+    storage_dir: str = "./.clipforge-data/media"
     database_url: str = "sqlite:///./.clipforge-data/clipforge.db"
     max_upload_mb: int = Field(default=2048, ge=1, le=2048)
     environment: Literal["development", "production"] = "development"

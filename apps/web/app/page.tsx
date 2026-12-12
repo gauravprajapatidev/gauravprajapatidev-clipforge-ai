@@ -1,9 +1,9 @@
 "use client";
 
-import { Activity, Check, Clapperboard, FolderKanban, LoaderCircle, Plus, RefreshCw, Trash2, Video, X } from "lucide-react";
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { Activity, Check, Clapperboard, Download, FolderKanban, LoaderCircle, Plus, RefreshCw, Trash2, Upload, Video, X } from "lucide-react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, api, Dashboard, ProcessingJob, Project } from "@/lib/api";
+import { ApiError, api, Dashboard, ProcessingJob, Project, SourceVideo } from "@/lib/api";
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
@@ -34,12 +34,22 @@ export default function Home() {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [jobs, setJobs] = useState<ProcessingJob[]>([]);
+  const [sources, setSources] = useState<SourceVideo[]>([]);
+  const [sourceProjectId, setSourceProjectId] = useState<string | null>(null);
+  const [uploadingSourceId, setUploadingSourceId] = useState<string | null>(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [urlBusy, setUrlBusy] = useState(false);
+  const uploadRequest = useRef<XMLHttpRequest | null>(null);
+  const activeUpload = useRef<string | null>(null);
+  const uploadCancelled = useRef(false);
   const [selected, setSelected] = useState<Project | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const selectedProjectId = selected?.id;
+  const currentSources = sourceProjectId === selectedProjectId ? sources : [];
 
   const refresh = useCallback(async () => {
     try {
@@ -74,8 +84,27 @@ export default function Home() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    const projectId = selectedProjectId;
+    if (!projectId) return;
+    let active = true;
+    const loadSources = () => api.listSources(projectId)
+      .then((items) => {
+        if (active) {
+          setSources(items);
+          setSourceProjectId(projectId);
+        }
+      })
+      .catch((cause: unknown) => { if (active) setError(messageFor(cause)); });
+    void loadSources();
+    const timer = window.setInterval(() => { void loadSources(); }, 1500);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [selectedProjectId]);
+
   async function selectProject(project: Project) {
     setSelected(project);
+    setSources([]);
+    setSourceProjectId(project.id);
     setError("");
     try {
       setSelected(await api.getProject(project.id));
@@ -101,6 +130,8 @@ export default function Home() {
       form.reset();
       setShowCreate(false);
       setNotice("Project created.");
+      setSources([]);
+      setSourceProjectId(project.id);
       await refresh();
       setSelected(project);
     } catch (cause) {
@@ -143,6 +174,8 @@ export default function Home() {
     try {
       await api.deleteProject(selected.id);
       setSelected(null);
+      setSources([]);
+      setSourceProjectId(null);
       setNotice("Project deleted.");
       await refresh();
     } catch (cause) {
@@ -164,6 +197,71 @@ export default function Home() {
       setError(messageFor(cause));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function uploadVideo(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+    const form = event.currentTarget;
+    const fileInput = form.elements.namedItem("video") as HTMLInputElement | null;
+    const file = fileInput?.files?.[0];
+    if (!file) return;
+    setError("");
+    setUploadProgress(0);
+    uploadCancelled.current = false;
+    try {
+      const source = await api.initializeUpload(selected.id, file);
+      activeUpload.current = source.id;
+      setUploadingSourceId(source.id);
+      setSources((current) => [source, ...current]);
+      const upload = api.uploadSource(source.id, file, setUploadProgress);
+      uploadRequest.current = upload.xhr;
+      await upload.promise;
+      setNotice("Video uploaded and ready.");
+      if (fileInput) fileInput.value = "";
+      setSources(await api.listSources(selected.id));
+    } catch (cause) {
+      if (!uploadCancelled.current) setError(messageFor(cause));
+    } finally {
+      activeUpload.current = null;
+      setUploadingSourceId(null);
+      uploadRequest.current = null;
+      setUploadProgress(0);
+    }
+  }
+
+  async function importVideoUrl(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const url = String(data.get("url") ?? "").trim();
+    setUrlBusy(true);
+    setError("");
+    try {
+      const source = await api.createUrlSource(selected.id, url);
+      setSources((current) => [source, ...current]);
+      form.reset();
+      setNotice("URL added. Download is running locally.");
+    } catch (cause) {
+      setError(messageFor(cause));
+    } finally {
+      setUrlBusy(false);
+    }
+  }
+
+  async function cancelSource(source: SourceVideo) {
+    if (activeUpload.current === source.id) {
+      uploadCancelled.current = true;
+    }
+    try {
+      const cancelled = await api.cancelSource(source.id);
+      if (activeUpload.current === source.id) uploadRequest.current?.abort();
+      setSources((current) => current.map((item) => item.id === source.id ? cancelled : item));
+      setNotice("Source acquisition cancelled.");
+    } catch (cause) {
+      setError(messageFor(cause));
     }
   }
 
@@ -294,6 +392,67 @@ export default function Home() {
             )}
           </section>
         </div>
+
+        <section className="panel mt-6" aria-labelledby="sources-title">
+          <div className="panel-heading">
+            <div><p className="section-kicker">INGESTION</p><h2 id="sources-title" className="mt-1 text-lg font-semibold">Source videos</h2></div>
+            <Upload className="text-slate-500" size={18} />
+          </div>
+          {!selected ? <div className="empty-state"><Video size={20} /><p>Select a project to add source videos.</p></div> : (
+            <>
+              <div className="grid gap-6 lg:grid-cols-2">
+                <form className="grid content-start gap-3" onSubmit={uploadVideo}>
+                  <label className="field-label" htmlFor="source-video">Upload a video</label>
+                  <input id="source-video" className="field-input" name="video" type="file" accept="video/mp4,video/quicktime,video/x-matroska,video/webm,video/x-msvideo,.mp4,.m4v,.mov,.mkv,.webm,.avi" required />
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button className="primary-button" disabled={uploadingSourceId !== null}><Upload size={15} />Upload locally</button>
+                    <span className="text-xs text-slate-500">The local API enforces its configured size limit.</span>
+                  </div>
+                  {uploadingSourceId && (
+                    <div className="grid gap-2" aria-live="polite">
+                      <div className="flex justify-between text-xs text-slate-400"><span>Uploading video</span><span>{uploadProgress}%</span></div>
+                      <progress className="upload-progress" max={100} value={uploadProgress} aria-label="Video upload progress" />
+                      <button className="w-fit text-xs text-rose-300 underline underline-offset-4" type="button" onClick={() => {
+                        const current = currentSources.find((source) => source.id === uploadingSourceId);
+                        if (current) void cancelSource(current);
+                      }}>Cancel upload</button>
+                    </div>
+                  )}
+                </form>
+                <form className="grid content-start gap-3" onSubmit={importVideoUrl}>
+                  <label className="field-label" htmlFor="source-url">Import from a video URL</label>
+                  <input id="source-url" className="field-input" name="url" type="url" inputMode="url" placeholder="https://…" required />
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button className="secondary-button" disabled={urlBusy}><Download size={15} />{urlBusy ? "Adding URL…" : "Import URL"}</button>
+                    <span className="text-xs text-slate-500">Public HTTPS video pages only</span>
+                  </div>
+                </form>
+              </div>
+              <div className="mt-6 border-t border-white/10 pt-4">
+                <h3 className="mb-2 text-sm font-medium text-slate-200">Project sources <span className="text-xs font-normal text-slate-500">{sources.length}</span></h3>
+                {currentSources.length === 0 ? <div className="empty-state min-h-28"><p>No source videos yet.</p></div> : (
+                  <ul className="divide-y divide-white/[0.07]">
+                    {currentSources.map((source) => {
+                      const active = source.status === "UPLOADING" || source.status === "ACQUIRING";
+                      const label = source.original_filename ?? source.title ?? source.source_url ?? "Video source";
+                      const percent = source.file_size > 0 ? Math.min(100, Math.round(source.bytes_received / source.file_size * 100)) : 0;
+                      return (
+                        <li key={source.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+                          <span className={`state-label ${source.status === "READY" ? "text-emerald-300" : source.status === "FAILED" ? "text-rose-300" : source.status === "CANCELLED" ? "text-slate-500" : "text-sky-300"}`}>{source.status.toLowerCase()}</span>
+                          <span className="min-w-0 flex-1 truncate text-sm text-slate-300" title={label}>{label}</span>
+                          {active && source.id !== uploadingSourceId && source.file_size > 0 && <span className="text-xs tabular-nums text-slate-400">{percent}%</span>}
+                          {active && <button className="text-xs text-slate-400 underline underline-offset-4 hover:text-white" onClick={() => void cancelSource(source)}>Cancel</button>}
+                          {source.error_message && <span className="basis-full text-xs text-rose-300">{source.error_message}</span>}
+                          {source.source_type === "UPLOAD" && source.status === "UPLOADING" && source.id !== uploadingSourceId && <span className="basis-full text-xs text-slate-500">Upload session is waiting for its file transfer.</span>}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </>
+          )}
+        </section>
 
         <section className="panel mt-6" aria-labelledby="jobs-title">
           <div className="panel-heading"><div><p className="section-kicker">ACTIVITY</p><h2 id="jobs-title" className="mt-1 text-lg font-semibold">Processing history</h2></div><Activity className="text-slate-500" size={18} /></div>

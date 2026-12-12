@@ -11,6 +11,23 @@ export interface Project {
 }
 
 export type JobStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+export type SourceStatus = "UPLOADING" | "ACQUIRING" | "READY" | "FAILED" | "CANCELLED";
+
+export interface SourceVideo {
+  id: string;
+  project_id: string;
+  source_type: "UPLOAD" | "URL";
+  status: SourceStatus;
+  original_filename: string | null;
+  source_url: string | null;
+  title: string | null;
+  duration_seconds: number | null;
+  file_size: number;
+  bytes_received: number;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface ProcessingJob {
   id: string;
@@ -81,6 +98,41 @@ export const api = {
   deleteProject: (id: string) => request<void>(`/projects/${id}`, { method: "DELETE" }),
   createJob: (projectId: string) =>
     request<ProcessingJob>("/jobs", { method: "POST", body: JSON.stringify({ project_id: projectId }) }),
+  listSources: (projectId: string) => request<SourceVideo[]>(`/sources?project_id=${projectId}`),
+  initializeUpload: (projectId: string, file: File) =>
+    request<SourceVideo>("/sources/uploads", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, filename: file.name, file_size: file.size })
+    }),
+  uploadSource: (sourceId: string, file: File, onProgress: (percentage: number) => void) => {
+    const xhr = new XMLHttpRequest();
+    const promise = new Promise<SourceVideo>((resolve, reject) => {
+      xhr.open("PUT", `${API_BASE_URL}/api/v1/sources/${sourceId}/content`);
+      xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) resolve(xhr.response as SourceVideo);
+        else {
+          const detail = (xhr.response as { detail?: unknown } | null)?.detail;
+          reject(new ApiError(typeof detail === "string" ? detail : `Upload failed (${xhr.status}).`, xhr.status));
+        }
+      };
+      xhr.onerror = () => reject(new ApiError("Upload failed. Check the API connection and try again."));
+      xhr.onabort = () => reject(new ApiError("Upload cancelled."));
+      xhr.responseType = "json";
+      xhr.send(file);
+    });
+    return { xhr, promise };
+  },
+  createUrlSource: (projectId: string, url: string) =>
+    request<SourceVideo>("/sources/url", {
+      method: "POST",
+      body: JSON.stringify({ project_id: projectId, url })
+    }),
+  cancelSource: (sourceId: string) =>
+    request<SourceVideo>(`/sources/${sourceId}/cancel`, { method: "POST" }),
   listJobs: () => request<ProcessingJob[]>("/jobs"),
   cancelJob: (id: string) => request<ProcessingJob>(`/jobs/${id}/cancel`, { method: "POST" })
 };

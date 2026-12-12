@@ -39,3 +39,30 @@ test("shows a useful message when the local API is unavailable", async ({ page }
   await page.goto("/");
   await expect(page.locator(".feedback-error")).toContainText("Cannot reach the local API");
 });
+
+test("uploads a local video and rejects a non-HTTPS URL", async ({ page }) => {
+  const projectName = `Source intake ${Date.now()}`;
+  await page.goto("/");
+  await page.getByRole("button", { name: "New project" }).click();
+  const dialog = page.getByRole("dialog", { name: "Create a project" });
+  await dialog.getByLabel("Project name").fill(projectName);
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(projectName) }).click();
+
+  await page.locator("#source-video").setInputFiles({
+    name: "acceptance.mp4",
+    mimeType: "video/mp4",
+    buffer: Buffer.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 1, 2, 3, 4])
+  });
+  await page.getByRole("button", { name: "Upload locally" }).click();
+  await expect(page.getByText("ready", { exact: true })).toBeVisible();
+  await expect(page.getByText("acceptance.mp4")).toBeVisible();
+
+  await page.getByLabel("Import from a video URL").fill("http://127.0.0.1/video.mp4");
+  await page.getByRole("button", { name: "Import URL" }).click();
+  await expect(page.locator(".feedback-error")).toContainText("Only public HTTPS video URLs");
+
+  page.once("dialog", (dialogEvent) => dialogEvent.accept());
+  await page.getByRole("button", { name: "Delete selected project" }).click();
+  await expect(page.getByRole("button", { name: new RegExp(projectName) })).toHaveCount(0);
+});

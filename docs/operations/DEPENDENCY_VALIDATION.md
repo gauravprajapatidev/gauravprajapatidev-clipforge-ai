@@ -76,6 +76,14 @@ The remaining unchecked items require changing the machine environment and downl
 
 Phase 1 added only the web tooling dependencies needed for the declared Tailwind CSS v4 setup and browser acceptance tests. It did not add or install any video/AI inference dependency.
 
+## Phase 2 acquisition dependency
+
+The worker download extra pins `yt-dlp[default]==2026.12.6`. PyPI metadata reports Python >=3.11, an OS-independent wheel, and the Unlicense for the Python wheel/source distribution. The package installed successfully in the existing Windows Python 3.11 environment. The acquisition adapter is tested with a local fake downloader; no public-site download was run in acceptance tests.
+
+The upstream project identifies FFmpeg/FFprobe and `yt-dlp-ejs` plus a JavaScript runtime as strongly recommended; FFmpeg is required when separate streams must be merged. The default extra installs `yt-dlp-ejs`; Node 24 is already part of the observed environment. This phase chooses a single best progressive MP4 or best combined format to avoid making FFmpeg a hard prerequisite. A real YouTube request still depends on the remote site's current extractor behavior and may require yt-dlp updates.
+
+URL checks require HTTPS/port 443 and public DNS results at API submission and inside the downloader adapter. yt-dlp requests use a temporary loopback HTTPS CONNECT proxy that resolves and pins every destination to globally routable IPs; redirects and extracted media hosts pass through the same check. The proxy fails closed for non-HTTPS traffic. Keep the API bound to loopback and use source URLs from trusted sites.
+
 ## Sources
 
 - [yt-dlp repository and installation/dependency notes](https://github.com/yt-dlp/yt-dlp)

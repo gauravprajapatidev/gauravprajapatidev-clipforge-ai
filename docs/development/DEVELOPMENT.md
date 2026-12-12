@@ -4,7 +4,8 @@
 
 - Node.js 24 or newer and pnpm 12.
 - Python 3.11 and uv.
-- FFmpeg is not needed for the Phase 1 project/job foundation.
+- yt-dlp is installed from the pinned worker download extra by `uv sync --all-packages`.
+- FFmpeg is not required for uploads or progressive downloads; merging separate streams requires it.
 
 ## Install
 
@@ -29,9 +30,9 @@ Start the web app in another terminal:
 pnpm --filter @clipforge/web dev
 ```
 
-The UI is at `http://localhost:3000`; API docs are at `http://127.0.0.1:8000/docs`. The API binds to loopback by default and applies pending Alembic migrations on startup. The default database is `.clipforge-data/clipforge.db`.
+The UI is at `http://localhost:3000`; API docs are at `http://127.0.0.1:8000/docs`. The API binds to loopback by default and applies pending Alembic migrations on startup. The default database is `.clipforge-data/clipforge.db`; source media is stored in `.clipforge-data/media`.
 
-Set `CLIPFORGE_DATA_DIR` and `CLIPFORGE_DATABASE_URL` in `.env` to change local data and database locations. Set `NEXT_PUBLIC_API_BASE_URL` to change the browser API origin. The backend refuses non-loopback host values.
+Set `CLIPFORGE_DATA_DIR`, `CLIPFORGE_STORAGE_DIR`, `CLIPFORGE_MAX_UPLOAD_MB`, and `CLIPFORGE_DATABASE_URL` in `.env` to change local data, media, upload limit, and database locations. Set `NEXT_PUBLIC_API_BASE_URL` to change the browser API origin. The backend refuses non-loopback host values.
 
 ## Checks
 
@@ -58,4 +59,6 @@ uv run --package clipforge-api alembic -c services/api/alembic.ini current
 uv run --package clipforge-api alembic -c services/api/alembic.ini upgrade head
 ```
 
-The API and worker are separate runtime processes. Phase 1 persists pending job records but does not execute them.
+The API and worker are separate runtime processes. Phase 2 uses yt-dlp in the acquisition adapter for URL import; it does not start the processing pipeline. Pending jobs remain unprocessed.
+
+Uploads initialize a source record, then send the raw file body to `PUT /api/v1/sources/{id}/content`. The web client uses XHR to show browser upload progress and can cancel the request. URL import returns an acquisition record immediately and the API reports progress through `GET /api/v1/sources/{id}`. If the API restarts during an acquisition, that in-memory task does not resume; submit the source again after it fails.

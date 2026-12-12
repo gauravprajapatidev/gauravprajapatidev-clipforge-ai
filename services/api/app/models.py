@@ -25,6 +25,19 @@ class JobStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class SourceType(StrEnum):
+    UPLOAD = "UPLOAD"
+    URL = "URL"
+
+
+class SourceStatus(StrEnum):
+    UPLOADING = "UPLOADING"
+    ACQUIRING = "ACQUIRING"
+    READY = "READY"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
 class Project(Base):
     __tablename__ = "projects"
 
@@ -44,6 +57,53 @@ class Project(Base):
     jobs: Mapped[list["ProcessingJob"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
+    sources: Mapped[list["SourceVideo"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+
+
+class SourceVideo(Base):
+    __tablename__ = "source_videos"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    project_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_type: Mapped[SourceType] = mapped_column(
+        Enum(
+            SourceType,
+            values_callable=lambda enum: [item.value for item in enum],
+            native_enum=False,
+        ),
+        nullable=False,
+    )
+    status: Mapped[SourceStatus] = mapped_column(
+        Enum(
+            SourceStatus,
+            values_callable=lambda enum: [item.value for item in enum],
+            native_enum=False,
+        ),
+        nullable=False,
+        index=True,
+    )
+    original_filename: Mapped[str | None] = mapped_column(String(255))
+    source_url: Mapped[str | None] = mapped_column(Text)
+    stored_path: Mapped[str | None] = mapped_column(Text)
+    title: Mapped[str | None] = mapped_column(String(500))
+    duration_seconds: Mapped[float | None] = mapped_column()
+    file_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    bytes_received: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False, index=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+    project: Mapped[Project] = relationship(back_populates="sources")
 
 
 class ProcessingJob(Base):
@@ -56,7 +116,9 @@ class ProcessingJob(Base):
     project_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    source_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    source_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("source_videos.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     status: Mapped[JobStatus] = mapped_column(
         Enum(
             JobStatus,
