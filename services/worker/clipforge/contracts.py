@@ -1,5 +1,6 @@
 from enum import StrEnum
 from pathlib import Path
+
 from pydantic import BaseModel, Field
 
 

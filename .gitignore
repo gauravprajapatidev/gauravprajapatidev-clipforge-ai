@@ -1,10 +1,12 @@
 node_modules/
 .next/
+out/
 .turbo/
 dist/
 build/
 coverage/
 .venv/
+.uv-cache/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -14,9 +16,13 @@ __pycache__/
 .env.*
 !.env.example
 .clipforge-data/
+.clipforge-e2e/
+apps/web/test-results/
+apps/web/playwright-report/
 storage/*
 !storage/.gitkeep
 *.log
+*.tsbuildinfo
 .DS_Store
 Thumbs.db
 

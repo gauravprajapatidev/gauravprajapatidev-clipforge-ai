@@ -1,4 +1,5 @@
 from typing import Protocol
+
 from pydantic import BaseModel
 
 
@@ -15,5 +16,4 @@ class TranscriptResult(BaseModel):
 
 
 class Transcriber(Protocol):
-    async def transcribe(self, media_path: str) -> TranscriptResult:
-        ...
+    async def transcribe(self, media_path: str) -> TranscriptResult: ...

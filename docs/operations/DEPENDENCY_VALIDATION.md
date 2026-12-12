@@ -74,6 +74,8 @@ Retain the current modular monolith: Next.js UI -> localhost FastAPI -> persiste
 
 The remaining unchecked items require changing the machine environment and downloading large dependencies/models; Phase 0 records them as explicit gates rather than treating missing tools as successful tests.
 
+Phase 1 added only the web tooling dependencies needed for the declared Tailwind CSS v4 setup and browser acceptance tests. It did not add or install any video/AI inference dependency.
+
 ## Sources
 
 - [yt-dlp repository and installation/dependency notes](https://github.com/yt-dlp/yt-dlp)

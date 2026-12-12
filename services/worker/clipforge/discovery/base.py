@@ -1,5 +1,6 @@
 from typing import Protocol
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel
 
 
 class ClipCandidate(BaseModel):
@@ -10,5 +11,4 @@ class ClipCandidate(BaseModel):
 
 
 class ClipFinder(Protocol):
-    async def find_candidates(self, transcript: str) -> list[ClipCandidate]:
-        ...
+    async def find_candidates(self, transcript: str) -> list[ClipCandidate]: ...

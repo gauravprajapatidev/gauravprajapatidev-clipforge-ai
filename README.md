@@ -1,78 +1,53 @@
 # ClipForge AI
 
-Local-first automated vertical video clipping starter.
+ClipForge is a local-first video clipping application. Phase 1 provides the application foundation: a Next.js workspace for projects and job history, a FastAPI backend, and SQLite persistence with Alembic migrations. Video acquisition and AI processing are not available yet.
 
-## Current scope
+## Requirements
 
-This is a **base project scaffold**, not a completed clipping engine. It provides:
-- Next.js frontend shell
-- FastAPI backend with health and project endpoints
-- Python worker package with typed pipeline contracts and stage orchestration skeleton
-- SQLite + SQLAlchemy persistence
-- pnpm workspace and Turbo configuration
-- Initial architecture and development documentation
+- Node.js 24+ and pnpm 12+
+- Python 3.11+ and uv
+- Windows is the initial target
 
-AI integrations (yt-dlp, ClipsAI, WhisperX, Pyannote) are intentionally isolated behind adapters and are not falsely represented as production-ready.
-
-## Prerequisites
-
-- Node.js 24+
-- pnpm 12+
-- Python 3.11+ (3.12 recommended after dependency compatibility validation)
-- uv
-- FFmpeg and FFprobe (install separately and add to PATH)
-- NVIDIA driver/CUDA environment if GPU inference is desired
+FFmpeg and AI model dependencies are not needed to run the Phase 1 application.
 
 ## Setup
 
-```bash
+```powershell
 corepack enable
 pnpm install
 uv sync --all-packages
-cp .env.example .env
+Copy-Item .env.example .env
 ```
 
 Start the API:
 
-```bash
+```powershell
 uv run --package clipforge-api uvicorn app.main:app --reload --app-dir services/api
 ```
 
-Start the frontend:
+Start the frontend in another terminal:
 
-```bash
+```powershell
 pnpm --filter @clipforge/web dev
 ```
 
-Open:
-- Frontend: http://localhost:3000
-- API docs: http://127.0.0.1:8000/docs
-- Health: http://127.0.0.1:8000/api/v1/health
+Open `http://localhost:3000`. The API OpenAPI page is `http://127.0.0.1:8000/docs` and health check is `http://127.0.0.1:8000/api/v1/health`.
 
-## Workspace commands
+The API runs on loopback and applies Alembic migrations at startup. Local metadata defaults to `.clipforge-data/clipforge.db`. Configure `CLIPFORGE_DATA_DIR`, `CLIPFORGE_DATABASE_URL`, and `NEXT_PUBLIC_API_BASE_URL` in `.env` as needed. The API host setting accepts loopback addresses only.
 
-```bash
-pnpm dev
-pnpm build
-pnpm lint
-pnpm typecheck
-pnpm format
-pnpm format:check
+## Workspace checks
 
+```powershell
 uv run pytest
 uv run ruff check .
 uv run ruff format --check .
+pnpm lint
+pnpm typecheck
+pnpm build
 ```
 
-## Local storage
+See [Development Guide](docs/development/DEVELOPMENT.md), [API Specification](docs/architecture/API_SPECIFICATION.md), and [Database Schema](docs/architecture/DATABASE_SCHEMA.md).
 
-By default, runtime data is stored under `./.clipforge-data`. Set `CLIPFORGE_DATA_DIR` to change it. Runtime media and model files must not be committed.
+## Current limits
 
-## Next implementation milestones
-
-1. Validate Windows dependency compatibility for yt-dlp, FFmpeg, WhisperX, ClipsAI, and Pyannote.
-2. Implement source ingestion and safe URL validation.
-3. Add persistent job queue and resumable stage checkpoints.
-4. Implement transcription and candidate discovery adapters.
-5. Implement ranking, reframing, subtitle composition, rendering, and output QC.
-6. Add GPU resource management and Windows desktop packaging.
+Project create/list/detail/update/delete and persistent job history are implemented. Job records remain pending until a worker exists. Upload, URL acquisition, transcription, clip generation, subtitles, rendering, and model management are future phases.

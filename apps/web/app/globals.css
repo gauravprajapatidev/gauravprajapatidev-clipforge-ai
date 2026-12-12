@@ -2,20 +2,97 @@
 
 :root {
   color-scheme: dark;
-  --background: #090d16;
-  --surface: #111827;
-  --surface-raised: #172033;
-  --foreground: #eef2ff;
-  --muted: #9aa7bd;
-  --accent: #8b9cff;
+  --background: #0b0e0d;
+  --surface: #111614;
+  --surface-raised: #171d1a;
+  --foreground: #edf2ee;
+  --muted: #89958e;
+  --accent: #c5f36b;
 }
 
 * { box-sizing: border-box; }
 html, body { min-height: 100%; }
 body {
   margin: 0;
-  background: radial-gradient(ellipse at top left, #18233d 0, var(--background) 42rem);
+  background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
-button, input { font: inherit; }
+button, input, textarea, select { font: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: wait; opacity: 0.6; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.brand-mark {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 1px solid rgb(197 243 107 / 30%);
+  background: rgb(197 243 107 / 8%);
+  color: var(--accent);
+}
+.section-kicker { color: #a7bb92; font-size: 10px; font-weight: 700; letter-spacing: 0.16em; }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; }
+.status-online { background: #6ee7b7; }
+.status-idle { background: #a3a3a3; }
+.icon-button {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid rgb(255 255 255 / 10%);
+  color: #a7b2ab;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+.icon-button:hover { border-color: rgb(255 255 255 / 25%); color: white; }
+.primary-button, .secondary-button, .danger-button {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.primary-button { border: 1px solid var(--accent); background: var(--accent); color: #11170b; }
+.primary-button:hover { background: #d2fa83; }
+.secondary-button { border: 1px solid rgb(255 255 255 / 14%); color: #e1e8e2; }
+.secondary-button:hover { background: rgb(255 255 255 / 6%); }
+.danger-button { border: 1px solid rgb(251 113 133 / 25%); color: #fda4af; }
+.danger-button:hover { background: rgb(251 113 133 / 8%); }
+.panel { border: 1px solid rgb(255 255 255 / 9%); background: var(--surface); padding: 20px; }
+.panel-heading { display: flex; min-height: 38px; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.metric-cell { min-width: 0; background: var(--surface); padding: 17px 18px; }
+.field-label { display: grid; gap: 7px; color: #b7c2bb; font-size: 12px; font-weight: 600; }
+.field-input {
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  background: #0c100e;
+  padding: 9px 11px;
+  color: #f1f5f2;
+  font-size: 13px;
+}
+.field-input::placeholder { color: #627067; }
+.project-row { display: flex; width: 100%; min-height: 68px; align-items: center; gap: 12px; padding: 10px 8px; text-align: left; transition: background 120ms ease; }
+.project-row:hover, .project-row-selected { background: rgb(255 255 255 / 4%); }
+.project-icon { display: grid; width: 36px; height: 36px; flex: 0 0 auto; place-items: center; border: 1px solid rgb(255 255 255 / 10%); color: #b9caad; }
+.state-label { font-size: 10px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.empty-state { display: grid; min-height: 150px; align-content: center; justify-items: center; gap: 10px; color: #748078; font-size: 13px; text-align: center; }
+.feedback { display: flex; align-items: center; gap: 9px; margin: -12px 0 20px; padding: 11px 13px; font-size: 13px; }
+.feedback-error { border: 1px solid rgb(251 113 133 / 25%); background: rgb(251 113 133 / 7%); color: #fecdd3; }
+.feedback-notice { border: 1px solid rgb(197 243 107 / 22%); background: rgb(197 243 107 / 5%); color: #d5f4aa; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; overflow-y: auto; background: rgb(0 0 0 / 72%); padding: 20px; }
+.create-dialog { width: min(760px, 100%); border-color: rgb(255 255 255 / 16%); background: #111614; }
+
+@media (max-width: 640px) {
+  .panel { padding: 15px; }
+  .metric-cell { padding: 13px; }
+  .feedback { align-items: flex-start; }
+}

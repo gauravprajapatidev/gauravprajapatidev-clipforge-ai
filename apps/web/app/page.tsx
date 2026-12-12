@@ -1,70 +1,331 @@
-import { Activity, Clapperboard, FolderOpen, Gauge, Plus, Settings2, Video } from "lucide-react";
+"use client";
 
-const cards = [
-  { label: "Projects", value: "0", icon: FolderOpen },
-  { label: "Clips generated", value: "0", icon: Clapperboard },
-  { label: "Active jobs", value: "0", icon: Activity },
-  { label: "Processing mode", value: "Local", icon: Gauge }
-];
+import { Activity, Check, Clapperboard, FolderKanban, LoaderCircle, Plus, RefreshCw, Trash2, Video, X } from "lucide-react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
+
+import { ApiError, api, Dashboard, ProcessingJob, Project } from "@/lib/api";
+
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+function messageFor(error: unknown) {
+  return error instanceof ApiError ? error.message : "Something went wrong. Try again.";
+}
+
+async function loadWorkspace() {
+  const [dashboard, projects, jobs] = await Promise.all([
+    api.dashboard(),
+    api.listProjects(),
+    api.listJobs()
+  ]);
+  return { dashboard, projects, jobs };
+}
+
+const statusColors: Record<ProcessingJob["status"], string> = {
+  PENDING: "text-amber-300",
+  RUNNING: "text-sky-300",
+  COMPLETED: "text-emerald-300",
+  FAILED: "text-rose-300",
+  CANCELLED: "text-slate-400"
+};
 
 export default function Home() {
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [jobs, setJobs] = useState<ProcessingJob[]>([]);
+  const [selected, setSelected] = useState<Project | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const refresh = useCallback(async () => {
+    try {
+      const snapshot = await loadWorkspace();
+      setDashboard(snapshot.dashboard);
+      setProjects(snapshot.projects);
+      setJobs(snapshot.jobs);
+      setError("");
+    } catch (cause) {
+      setError(messageFor(cause));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    loadWorkspace()
+      .then((snapshot) => {
+        if (!active) return;
+        setDashboard(snapshot.dashboard);
+        setProjects(snapshot.projects);
+        setJobs(snapshot.jobs);
+        setError("");
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(messageFor(cause));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
+
+  async function selectProject(project: Project) {
+    setSelected(project);
+    setError("");
+    try {
+      setSelected(await api.getProject(project.id));
+    } catch (cause) {
+      setError(messageFor(cause));
+    }
+  }
+
+  async function createProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const name = String(data.get("name") ?? "").trim();
+    const description = String(data.get("description") ?? "").trim();
+    if (!name) {
+      setError("Enter a project name.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const project = await api.createProject(name, description);
+      form.reset();
+      setShowCreate(false);
+      setNotice("Project created.");
+      await refresh();
+      setSelected(project);
+    } catch (cause) {
+      setError(messageFor(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function updateProject(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+    const data = new FormData(event.currentTarget);
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await api.updateProject(selected.id, {
+        name: String(data.get("name") ?? "").trim(),
+        description: String(data.get("description") ?? "").trim() || null,
+        status: data.get("status") === "ARCHIVED" ? "ARCHIVED" : "ACTIVE"
+      });
+      setSelected(updated);
+      setNotice("Project details saved.");
+      await refresh();
+    } catch (cause) {
+      setError(messageFor(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteProject() {
+    if (!selected) return;
+    const confirmed = window.confirm(
+      `Delete “${selected.name}”? Its project and job history will be removed.`
+    );
+    if (!confirmed) return;
+    setSaving(true);
+    setError("");
+    try {
+      await api.deleteProject(selected.id);
+      setSelected(null);
+      setNotice("Project deleted.");
+      await refresh();
+    } catch (cause) {
+      setError(messageFor(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function startJob() {
+    if (!selected) return;
+    setSaving(true);
+    setError("");
+    try {
+      await api.createJob(selected.id);
+      setNotice("Job added to history. Processing is not available yet.");
+      await refresh();
+    } catch (cause) {
+      setError(messageFor(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function cancelJob(job: ProcessingJob) {
+    setSaving(true);
+    setError("");
+    try {
+      await api.cancelJob(job.id);
+      setNotice("Job cancelled.");
+      await refresh();
+    } catch (cause) {
+      setError(messageFor(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
-    <main className="mx-auto flex min-h-screen w-full max-w-7xl flex-col gap-8 px-6 py-8 lg:px-10">
-      <header className="flex items-center justify-between border-b border-white/10 pb-6">
-        <div className="flex items-center gap-3">
-          <div className="rounded-xl bg-indigo-400/15 p-2 text-indigo-200"><Video size={24} /></div>
+    <main className="min-h-screen px-4 py-5 sm:px-8 sm:py-8 lg:px-12">
+      <div className="mx-auto max-w-7xl">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
+          <a className="flex items-center gap-3" href="#home" aria-label="ClipForge home">
+            <span className="brand-mark"><Video size={20} strokeWidth={2.2} /></span>
+            <span>
+              <span className="block text-[15px] font-semibold tracking-tight">ClipForge</span>
+              <span className="block text-[11px] tracking-[0.12em] text-slate-500">LOCAL VIDEO STUDIO</span>
+            </span>
+          </a>
+          <div className="flex items-center gap-3 text-xs text-slate-400">
+            <span className={`status-dot ${dashboard?.processing_available ? "status-online" : "status-idle"}`} />
+            {dashboard?.processing_available ? "Processor ready" : "Project workspace"}
+            <button className="icon-button" onClick={() => void refresh()} aria-label="Refresh dashboard" disabled={loading}>
+              <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
+            </button>
+          </div>
+        </header>
+
+        <section className="mb-8 mt-9 flex flex-col justify-between gap-5 md:flex-row md:items-end">
           <div>
-            <p className="text-lg font-semibold tracking-tight">ClipForge AI</p>
-            <p className="text-xs text-slate-400">Local video clipping studio</p>
+            <p className="section-kicker">WORKSPACE / OVERVIEW</p>
+            <h1 className="mt-2 text-3xl font-semibold tracking-[-0.04em] sm:text-4xl">Your next cut starts here.</h1>
+            <p className="mt-3 max-w-xl text-sm leading-6 text-slate-400">
+              Organize source projects and track processing jobs from one local workspace.
+            </p>
           </div>
-        </div>
-        <button className="rounded-lg border border-white/10 p-2 text-slate-300 hover:bg-white/5" aria-label="Settings">
-          <Settings2 size={19} />
-        </button>
-      </header>
+          <button className="primary-button" onClick={() => setShowCreate((value) => !value)}>
+            {showCreate ? <X size={16} /> : <Plus size={16} />}
+            {showCreate ? "Close form" : "New project"}
+          </button>
+        </section>
 
-      <section className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
-        <div>
-          <p className="mb-2 text-sm font-medium text-indigo-300">WORKSPACE OVERVIEW</p>
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Create clips automatically.</h1>
-          <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
-            Turn long-form videos into vertical short-form content using local AI processing.
-          </p>
-        </div>
-        <button className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-400 px-4 py-3 text-sm font-semibold text-slate-950 hover:bg-indigo-300">
-          <Plus size={17} /> New project
-        </button>
-      </section>
+        {error && (
+          <div className="feedback feedback-error" role="alert">
+            <span>{error}</span>
+            <button className="ml-auto underline underline-offset-4" onClick={() => void refresh()}>Retry</button>
+          </div>
+        )}
+        {notice && !error && (
+          <div className="feedback feedback-notice" role="status">
+            <Check size={15} /> <span>{notice}</span>
+            <button aria-label="Dismiss notice" className="ml-auto" onClick={() => setNotice("")}><X size={15} /></button>
+          </div>
+        )}
 
-      <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {cards.map(({ label, value, icon: Icon }) => (
-          <div key={label} className="rounded-2xl border border-white/10 bg-slate-900/70 p-5">
-            <div className="flex items-center justify-between text-slate-400">
-              <span className="text-sm">{label}</span><Icon size={18} />
+        <section aria-label="Workspace totals" className="mb-8 grid grid-cols-2 gap-px overflow-hidden border border-white/10 bg-white/10 sm:grid-cols-4">
+          <Metric label="Projects" value={loading ? "…" : String(dashboard?.project_count ?? "—")} icon={<FolderKanban size={16} />} />
+          <Metric label="Generated clips" value={loading ? "…" : String(dashboard?.generated_clip_count ?? "—")} icon={<Clapperboard size={16} />} />
+          <Metric label="Active jobs" value={loading ? "…" : String(dashboard?.active_job_count ?? "—")} icon={<Activity size={16} />} />
+          <Metric label="Processing" value={loading ? "…" : dashboard?.processing_available ? "Ready" : "Not set up"} icon={<Video size={16} />} />
+        </section>
+
+        {showCreate && (
+          <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowCreate(false); }} onKeyDown={(event) => { if (event.key === "Escape") setShowCreate(false); }}>
+            <section className="panel create-dialog" role="dialog" aria-modal="true" aria-labelledby="create-title">
+              <div className="panel-heading">
+                <div><p className="section-kicker">NEW WORKSPACE</p><h2 id="create-title" className="mt-1 text-lg font-semibold">Create a project</h2></div>
+                <button className="icon-button" onClick={() => setShowCreate(false)} aria-label="Close create project form"><X size={16} /></button>
+              </div>
+              <form onSubmit={createProject} className="grid gap-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
+                <label className="field-label">Project name<input className="field-input" name="name" maxLength={120} required autoFocus placeholder="Interview with Maya" /></label>
+                <label className="field-label">Description <span className="font-normal text-slate-500">optional</span><input className="field-input" name="description" maxLength={1000} placeholder="Episode or source notes" /></label>
+                <button className="primary-button" disabled={saving}>{saving ? <LoaderCircle className="animate-spin" size={16} /> : <Plus size={16} />}Create</button>
+              </form>
+            </section>
+          </div>
+        )}
+
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(300px,0.85fr)]">
+          <section className="panel min-w-0" aria-labelledby="projects-title">
+            <div className="panel-heading">
+              <div><p className="section-kicker">LIBRARY</p><h2 id="projects-title" className="mt-1 text-lg font-semibold">Projects <span className="ml-1 text-sm font-normal text-slate-500">{projects.length}</span></h2></div>
+              <FolderKanban className="text-slate-500" size={18} />
             </div>
-            <p className="mt-5 text-3xl font-semibold">{value}</p>
-          </div>
-        ))}
-      </section>
+            {loading ? <LoadingRows /> : projects.length === 0 ? (
+              <div className="empty-state"><FolderKanban size={22} /><p>No projects yet.</p><button className="text-sm text-lime-300 underline underline-offset-4" onClick={() => setShowCreate(true)}>Create the first one</button></div>
+            ) : (
+              <ul className="divide-y divide-white/[0.07]">
+                {projects.map((project) => (
+                  <li key={project.id}>
+                    <button className={`project-row ${selected?.id === project.id ? "project-row-selected" : ""}`} onClick={() => void selectProject(project)}>
+                      <span className="project-icon"><FolderKanban size={17} /></span>
+                      <span className="min-w-0 flex-1 text-left"><span className="block truncate text-sm font-medium text-slate-100">{project.name}</span><span className="mt-1 block truncate text-xs text-slate-500">{project.description || "No description"}</span></span>
+                      <span className={`state-label ${project.status === "ACTIVE" ? "text-emerald-300" : "text-slate-500"}`}>{project.status.toLowerCase()}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
-      <section className="rounded-2xl border border-dashed border-indigo-300/30 bg-indigo-300/[0.04] p-8 sm:p-12">
-        <div className="mx-auto flex max-w-xl flex-col items-center text-center">
-          <div className="rounded-2xl bg-indigo-300/10 p-4 text-indigo-200"><Video size={30} /></div>
-          <h2 className="mt-5 text-xl font-semibold">Your workspace is ready</h2>
-          <p className="mt-2 text-sm leading-6 text-slate-400">
-            Create a project to start building your local clipping workflow. Video ingestion and AI processing adapters are the next implementation milestones.
-          </p>
-          <div className="mt-6 flex flex-wrap justify-center gap-3">
-            <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-slate-300">9:16 output</span>
-            <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-slate-300">Local-first</span>
-            <span className="rounded-full border border-white/10 px-3 py-1 text-xs text-slate-300">Automatic workflow</span>
-          </div>
+          <section className="panel min-w-0" aria-labelledby="detail-title">
+            <div className="panel-heading"><div><p className="section-kicker">PROJECT DETAILS</p><h2 id="detail-title" className="mt-1 text-lg font-semibold">{selected?.name ?? "Select a project"}</h2></div>{selected && <span className="state-label text-slate-400">{selected.status.toLowerCase()}</span>}</div>
+            {!selected ? <div className="empty-state"><span className="project-icon"><FolderKanban size={18} /></span><p>Choose a project to view its details.</p></div> : (
+              <>
+                <form className="grid gap-4" onSubmit={updateProject}>
+                  <label className="field-label">Name<input key={`${selected.id}-name`} className="field-input" name="name" defaultValue={selected.name} maxLength={120} required /></label>
+                  <label className="field-label">Description<textarea key={`${selected.id}-description`} className="field-input min-h-24 resize-y" name="description" defaultValue={selected.description ?? ""} maxLength={1000} /></label>
+                  <label className="field-label">Status<select key={`${selected.id}-status`} className="field-input" name="status" defaultValue={selected.status}><option value="ACTIVE">Active</option><option value="ARCHIVED">Archived</option></select></label>
+                  <p className="text-xs text-slate-500">Created {formatDate(selected.created_at)}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button className="primary-button" disabled={saving}>{saving ? <LoaderCircle className="animate-spin" size={16} /> : <Check size={16} />}Save details</button>
+                    <button className="secondary-button" disabled={saving} type="button" onClick={() => void startJob()}><Plus size={15} />Record job</button>
+                    <button className="danger-button ml-auto" disabled={saving} type="button" onClick={() => void deleteProject()} aria-label="Delete selected project"><Trash2 size={15} />Delete</button>
+                  </div>
+                </form>
+                <p className="mt-4 border-t border-white/10 pt-3 text-xs leading-5 text-slate-500">Recording a job saves its history as pending. The video processor is not configured, so no work or progress is simulated.</p>
+              </>
+            )}
+          </section>
         </div>
-      </section>
 
-      <footer className="mt-auto border-t border-white/10 pt-5 text-xs text-slate-500">
-        ClipForge AI · Base scaffold · Processing engine not yet integrated
-      </footer>
+        <section className="panel mt-6" aria-labelledby="jobs-title">
+          <div className="panel-heading"><div><p className="section-kicker">ACTIVITY</p><h2 id="jobs-title" className="mt-1 text-lg font-semibold">Processing history</h2></div><Activity className="text-slate-500" size={18} /></div>
+          {loading ? <LoadingRows /> : jobs.length === 0 ? <div className="empty-state"><Activity size={20} /><p>No processing jobs recorded.</p></div> : (
+            <ul className="divide-y divide-white/[0.07]">
+              {jobs.map((job) => (
+                <li key={job.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+                  <span className={`state-label ${statusColors[job.status]}`}>{job.status.toLowerCase()}</span>
+                  <span className="min-w-0 flex-1 truncate text-sm text-slate-300">{projects.find((project) => project.id === job.project_id)?.name ?? "Project removed"}</span>
+                  <span className="text-xs text-slate-500">{job.current_stage ?? "Not started"}</span>
+                  <span className="text-xs tabular-nums text-slate-400">{job.progress}%</span>
+                  <time className="w-full text-xs text-slate-600 sm:w-auto" dateTime={job.created_at}>{formatDate(job.created_at)}</time>
+                  {job.status === "PENDING" || job.status === "RUNNING" ? <button className="text-xs text-slate-400 underline underline-offset-4 hover:text-white" disabled={saving} onClick={() => void cancelJob(job)}>Cancel</button> : null}
+                  {job.error_message ? <span className="basis-full text-xs text-rose-300">{job.error_message}</span> : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4 text-xs text-slate-600">
+          <span>ClipForge AI · Local workspace</span><span>{dashboard?.processing_available ? "Processing enabled" : "Processing setup pending"}</span>
+        </footer>
+      </div>
     </main>
   );
+}
+
+function Metric({ label, value, icon }: { label: string; value: string; icon: React.ReactNode }) {
+  return <div className="metric-cell"><div className="flex items-center justify-between text-slate-500"><span className="text-xs">{label}</span>{icon}</div><p className="mt-3 text-2xl font-semibold tracking-tight text-slate-100">{value}</p></div>;
+}
+
+function LoadingRows() {
+  return <div className="space-y-3 py-2" aria-label="Loading projects" role="status"><span className="sr-only">Loading</span>{[0, 1, 2].map((row) => <div key={row} className="h-12 animate-pulse bg-white/[0.035]" />)}</div>;
 }
