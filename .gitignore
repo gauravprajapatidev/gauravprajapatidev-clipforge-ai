@@ -1,0 +1,24 @@
+node_modules/
+.next/
+.turbo/
+dist/
+build/
+coverage/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.env
+.env.*
+!.env.example
+.clipforge-data/
+storage/*
+!storage/.gitkeep
+*.log
+.DS_Store
+Thumbs.db
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

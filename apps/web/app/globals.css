@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --background: #090d16;
+  --surface: #111827;
+  --surface-raised: #172033;
+  --foreground: #eef2ff;
+  --muted: #9aa7bd;
+  --accent: #8b9cff;
+}
+
+* { box-sizing: border-box; }
+html, body { min-height: 100%; }
+body {
+  margin: 0;
+  background: radial-gradient(ellipse at top left, #18233d 0, var(--background) 42rem);
+  color: var(--foreground);
+  font-family: Arial, Helvetica, sans-serif;
+}
+button, input { font: inherit; }

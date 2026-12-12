@@ -1,0 +1,26 @@
+# System Architecture
+
+## Context
+
+ClipForge AI is a local-first application that turns permitted long-form source videos into vertical short-form clips.
+
+## Architectural style
+
+A modular monolith with a separately executable Python worker. The frontend communicates with FastAPI over localhost HTTP and WebSocket. SQLite stores application metadata; media and model assets live on disk.
+
+## Main boundaries
+
+- Web: presentation and user interaction.
+- API: validation, persistence, job submission, event delivery.
+- Worker: media acquisition and CPU/GPU processing.
+- Adapters: yt-dlp, ClipsAI, WhisperX, Pyannote, FFmpeg.
+- Storage: source media, intermediate artifacts, models, final exports.
+
+## Reliability principles
+
+- Persistent job state.
+- Stage-level checkpoints.
+- Idempotent stage handlers.
+- Explicit cancellation and retry.
+- No expensive inference inside HTTP request handlers.
+- CPU/fallback paths where feasible.
