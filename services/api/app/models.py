@@ -170,3 +170,23 @@ class Transcript(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
     )
+
+
+class ClipCandidate(Base):
+    __tablename__ = "clip_candidates"
+    __table_args__ = (
+        CheckConstraint("start_seconds >= 0 AND end_seconds > start_seconds", name="ck_clip_candidate_bounds"),
+        CheckConstraint("score >= 0 AND score <= 1", name="ck_clip_candidate_score"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    job_id: Mapped[str] = mapped_column(String(36), ForeignKey("processing_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_id: Mapped[str] = mapped_column(String(36), ForeignKey("source_videos.id", ondelete="CASCADE"), nullable=False, index=True)
+    start_seconds: Mapped[float] = mapped_column(nullable=False)
+    end_seconds: Mapped[float] = mapped_column(nullable=False)
+    transcript: Mapped[str] = mapped_column(Text, nullable=False)
+    discovery_source: Mapped[str] = mapped_column(String(64), nullable=False)
+    score: Mapped[float] = mapped_column(nullable=False)
+    score_signals_json: Mapped[str] = mapped_column(Text, nullable=False)
+    review_status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)

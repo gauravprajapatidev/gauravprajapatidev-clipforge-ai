@@ -27,7 +27,10 @@ FastAPI publishes OpenAPI at `/openapi.json` and Swagger UI at `/docs` while the
 | POST | `/jobs` | 201 | Creates a `PENDING` record for an existing project; does not start processing |
 | GET | `/jobs?project_id={uuid}` | 200 | Lists persistent job history, optionally filtered by project |
 | GET | `/jobs/{job_id}` | 200 | Returns one job |
+| GET | `/jobs/{job_id}/transcript` | 200 | Returns persisted aligned transcript words |
+| GET | `/jobs/{job_id}/clips` | 200 | Returns ranked candidate ranges and transcript excerpts |
 | POST | `/jobs/{job_id}/cancel` | 200 | Cancels pending/running jobs; terminal state conflict is 409; repeated cancellation is safe |
+| PATCH | `/clips/{candidate_id}` | 200 | Mark a candidate `KEEP` or `DISCARD` |
 
 ## Sources
 
@@ -42,8 +45,8 @@ FastAPI publishes OpenAPI at `/openapi.json` and Swagger UI at `/docs` while the
 
 Upload bytes stream directly to local storage; initialization declares the size, which must not exceed `CLIPFORGE_MAX_UPLOAD_MB`. Source files stay under `CLIPFORGE_STORAGE_DIR`. URL acquisition requires HTTPS on port 443, rejects credentials/IP literals, and requires all resolved addresses to be globally routable. yt-dlp uses retries, a socket timeout, playlist disabling, a file size limit, and progress hooks. Source status is `UPLOADING`, `ACQUIRING`, `READY`, `FAILED`, or `CANCELLED`.
 
-Job creation accepts an optional `source_id`. When provided, the source must be ready and belong to the same project. It still records a pending job only; no processing worker is started.
+Job creation accepts an optional `source_id`. When provided, the source must be ready and belong to the same project. The persistent worker analyzes, transcribes, discovers, and ranks candidates for source-backed jobs.
 
 Invalid input returns 422, absent records return 404, invalid state transitions return 409. The API binds to loopback by default and only permits loopback bind addresses. CORS allows the single `CLIPFORGE_WEB_ORIGIN`, which must itself use a localhost address.
 
-Clip and settings routes are not yet implemented. The capabilities endpoint reports processing, transcription, discovery, and rendering as unavailable.
+The capabilities endpoint reports transcription and clip discovery as available. Rendering remains unavailable.

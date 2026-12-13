@@ -10,6 +10,7 @@ dependencies = [
 download = ["yt-dlp[default]==2026.12.6"]
 media = []
 ai = []
+clipsai = ["clipsai==0.2.1"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

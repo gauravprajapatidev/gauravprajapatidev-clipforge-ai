@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models import JobStatus, SourceStatus, SourceType
+from app.models import ClipCandidate, JobStatus, SourceStatus, SourceType
 
 
 class ProjectCreate(BaseModel):
@@ -109,6 +109,36 @@ class TranscriptRead(BaseModel):
             words=json.loads(transcript.words_json),
             created_at=transcript.created_at,
         )
+
+
+class ClipCandidateRead(BaseModel):
+    id: str
+    job_id: str
+    source_id: str
+    start_seconds: float
+    end_seconds: float
+    duration_seconds: float
+    transcript: str
+    discovery_source: str
+    score: float
+    score_signals: dict[str, float]
+    review_status: Literal["PENDING", "KEEP", "DISCARD"]
+    created_at: datetime
+
+    @classmethod
+    def from_model(cls, candidate: ClipCandidate) -> "ClipCandidateRead":
+        return cls(
+            id=candidate.id, job_id=candidate.job_id, source_id=candidate.source_id,
+            start_seconds=candidate.start_seconds, end_seconds=candidate.end_seconds,
+            duration_seconds=candidate.end_seconds - candidate.start_seconds,
+            transcript=candidate.transcript, discovery_source=candidate.discovery_source,
+            score=candidate.score, score_signals=json.loads(candidate.score_signals_json),
+            review_status=candidate.review_status, created_at=candidate.created_at,
+        )
+
+
+class ClipCandidateReview(BaseModel):
+    review_status: Literal["KEEP", "DISCARD"]
 
 
 class DashboardRead(BaseModel):

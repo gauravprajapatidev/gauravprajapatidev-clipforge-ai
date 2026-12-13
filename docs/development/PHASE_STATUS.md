@@ -125,3 +125,23 @@ The WhisperX Windows setup guide calls for CUDA Toolkit 12.8; the installed CUDA
 ### Verification state
 
 The Phase 3 automated tests cover media metadata/extraction, cancellation/timeouts, API migration, transcript persistence, worker completion, and restart recovery. Real FFmpeg probe/decode/extraction and real CPU/CUDA WhisperX inference were also exercised. Remaining scope is limited to peak resource profiling, TorchCodec-backed Pyannote operations, and hardware acceptance details omitted because the pasted prompt ends at “Validate the” in Task E.
+
+## Phase 4: Intelligent clip discovery and candidate ranking
+
+**Status:** Implementation added; Phase 4 verification has not been run.
+
+### Delivered
+
+- Extended the persistent worker pipeline through transcript validation, discovery, ranking, overlap suppression, and candidate persistence.
+- Added a lazy ClipsAI adapter that converts Phase 3 word timings into ClipsAI's transcript shape without retranscribing. ClipsAI failures or missing packages fall back to local sentence and pause boundaries.
+- Added transcript-only ranking signals for hooks, completeness, information value, intensity, standalone context, and endings. Candidates include their score breakdown and are de-duplicated by temporal overlap.
+- Added Alembic revision `0004_clip_candidates`, candidate listing and review APIs, and Keep/Discard review controls in the dashboard.
+- Added a source-specific **Find clips** action and progress polling for queued jobs.
+
+### ClipsAI compatibility assessment
+
+PyPI currently publishes ClipsAI 0.2.1 (MIT, Python >=3.9). Its package metadata brings in Torch, Pyannote, Sentence Transformers, MediaPipe, OpenCV, and other broad dependencies. That graph has not been installed or runtime-verified with the working Phase 3 Windows CUDA environment. The integration therefore stays optional and isolated behind an adapter; normal discovery remains local and does not require a ClipsAI install or cloud inference. The adapter uses ClipsAI's `ClipFinder`/`Transcription` API and existing aligned words when that optional package is usable.
+
+### Verification
+
+No Phase 4 tests, lint, or frontend build were run in this change. The Phase 3 environment and its separate transcription lock were left untouched. Root `uv.lock` was updated for the optional ClipsAI extra only.

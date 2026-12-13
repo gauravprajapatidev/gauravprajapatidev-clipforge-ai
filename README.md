@@ -1,6 +1,6 @@
 # ClipForge AI
 
-ClipForge is a local-first video clipping application. Phases 1 and 2 provide project and job management, secure local source uploads, and yt-dlp URL acquisition. AI processing and clip rendering are not available yet.
+ClipForge is a local-first video clipping application. It supports projects, secure local source uploads, yt-dlp URL acquisition, WhisperX transcription, and ranked clip candidate discovery. Final clip rendering is not available yet.
 
 ## Requirements
 
@@ -32,6 +32,12 @@ Start the frontend in another terminal:
 pnpm --filter @clipforge/web dev
 ```
 
+Start the persistent media worker in a third terminal:
+
+```powershell
+uv run --project services/transcriber clipforge-process-jobs
+```
+
 Open `http://localhost:3000`. The API OpenAPI page is `http://127.0.0.1:8000/docs` and health check is `http://127.0.0.1:8000/api/v1/health`.
 
 The API runs on loopback and applies Alembic migrations at startup. Local metadata defaults to `.clipforge-data/clipforge.db`, and media defaults to `.clipforge-data/media`. Configure `CLIPFORGE_DATA_DIR`, `CLIPFORGE_STORAGE_DIR`, `CLIPFORGE_DATABASE_URL`, and `NEXT_PUBLIC_API_BASE_URL` in `.env` as needed. The API host setting accepts loopback addresses only.
@@ -51,4 +57,6 @@ See [Development Guide](docs/development/DEVELOPMENT.md), [API Specification](do
 
 ## Current limits
 
-Project create/list/detail/update/delete and persistent job history are implemented. Uploads support progress and cancellation; URL imports run through the pinned yt-dlp adapter and enforce size limits. Processing job records remain pending until the processing worker phase. Transcription, clip generation, subtitles, rendering, and model management are future phases.
+Choose **Find clips** on a ready source to queue analysis. The worker probes and decodes the video, transcribes speech with WhisperX, discovers sentence/topic ranges, scores candidates, and stores the ranked results. If ClipsAI is installed and compatible in the worker environment, its TextTiling finder is used; otherwise ClipForge uses its local word-timing and sentence-boundary fallback. Review candidates in Processing history. Video rendering, subtitles, and model management are future work.
+
+ClipsAI remains an optional dependency because its published package has a broad Torch/Pyannote/media dependency tree that has not been verified alongside the Phase 3 Windows inference environment. Candidate discovery still runs locally without it.

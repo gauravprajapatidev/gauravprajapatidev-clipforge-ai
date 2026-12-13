@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.database import get_session
 from app.models import (
     JobStatus,
+    ClipCandidate,
     ProcessingJob,
     Project,
     SourceStatus,
@@ -20,6 +21,8 @@ from app.models import (
 )
 from app.schemas import (
     DashboardRead,
+    ClipCandidateRead,
+    ClipCandidateReview,
     JobCreate,
     JobRead,
     ProjectCreate,
@@ -328,6 +331,32 @@ def get_transcript(job_id: UUID, session: Database) -> TranscriptRead:
     return TranscriptRead.from_model(transcript)
 
 
+@router.get("/jobs/{job_id}/clips", response_model=list[ClipCandidateRead])
+def list_clip_candidates(job_id: UUID, session: Database) -> list[ClipCandidateRead]:
+    job = session.get(ProcessingJob, str(job_id))
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    candidates = session.scalars(
+        select(ClipCandidate)
+        .where(ClipCandidate.job_id == str(job_id))
+        .order_by(ClipCandidate.score.desc(), ClipCandidate.start_seconds)
+    )
+    return [ClipCandidateRead.from_model(item) for item in candidates]
+
+
+@router.patch("/clips/{candidate_id}", response_model=ClipCandidateRead)
+def review_clip_candidate(
+    candidate_id: UUID, payload: ClipCandidateReview, session: Database
+) -> ClipCandidateRead:
+    candidate = session.get(ClipCandidate, str(candidate_id))
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Clip candidate not found")
+    candidate.review_status = payload.review_status
+    session.commit()
+    session.refresh(candidate)
+    return ClipCandidateRead.from_model(candidate)
+
+
 @router.post("/jobs/{job_id}/cancel", response_model=JobRead)
 def cancel_job(job_id: UUID, session: Database) -> ProcessingJob:
     job = session.get(ProcessingJob, str(job_id))
@@ -363,7 +392,7 @@ def dashboard(session: Database) -> DashboardRead:
         project_count=project_count,
         generated_clip_count=0,
         active_job_count=active_jobs,
-        processing_available=False,
+        processing_available=True,
         recent_projects=[ProjectRead.model_validate(item) for item in projects],
         recent_jobs=[JobRead.model_validate(item) for item in jobs],
     )
@@ -381,7 +410,7 @@ def capabilities() -> dict[str, object]:
         "persistent_jobs": True,
         "source_upload": True,
         "url_download": True,
-        "transcription": False,
-        "clip_discovery": False,
+        "transcription": True,
+        "clip_discovery": True,
         "rendering": False,
     }

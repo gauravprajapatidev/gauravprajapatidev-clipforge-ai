@@ -38,14 +38,28 @@ Binary data is stored below `CLIPFORGE_STORAGE_DIR`; partial downloads use a pri
 | `project_id` | UUID text | Required foreign key to project; deleting a project deletes its job history |
 | `source_id` | UUID text | Optional foreign key to a source; set null if the source is removed |
 | `status` | enum text | `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`; indexed |
-| `current_stage` | text | Null until a worker exists |
+| `current_stage` | text | Current analysis, transcription, discovery, or ranking stage |
 | `progress` | integer | Defaults to 0; database check enforces 0–100 |
 | `error_message` | text | Optional |
 | `created_at`, `updated_at` | timestamps | Required; created time indexed |
 | `started_at`, `completed_at` | timestamps | Optional lifecycle times |
 
-Allowed state changes are `PENDING -> RUNNING | CANCELLED | FAILED` and `RUNNING -> COMPLETED | FAILED | CANCELLED`. Terminal states cannot be changed. Completion sets progress to 100. The API creates pending jobs and allows cancellation; media processing remains a later phase.
+Allowed state changes are `PENDING -> RUNNING | CANCELLED | FAILED` and `RUNNING -> COMPLETED | FAILED | CANCELLED`. Terminal states cannot be changed. Completion sets progress to 100. The API creates pending jobs and allows cancellation; the persistent worker completes analysis, transcription, discovery, and ranking.
+
+## `clip_candidates`
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `id` | UUID text | Primary key |
+| `job_id`, `source_id` | UUID text | Required foreign keys; candidates are removed with their job or source |
+| `start_seconds`, `end_seconds` | float | Non-negative, end must be after start |
+| `transcript` | text | Word-aligned transcript for the candidate range |
+| `discovery_source` | text | `clipsai-texttiling` or local transcript fallback |
+| `score` | float | 0–1 weighted quality score |
+| `score_signals_json` | text | Hook, completeness, information, intensity, standalone context, ending |
+| `review_status` | text | `PENDING`, `KEEP`, or `DISCARD` |
+| `created_at` | timestamp | Required |
 
 ## Migrations and recovery
 
-Alembic revision `0001_projects_jobs` creates the project/job tables and upgrades the earlier scaffold in place. Revision `0002_sources` creates `source_videos` and adds the optional job foreign key. The API applies pending revisions during startup. SQLite foreign keys and a five-second busy timeout are enabled on API connections.
+Alembic revisions `0001_projects_jobs` through `0004_clip_candidates` create and extend the project, source, transcript, and candidate tables. The API applies pending revisions during startup. SQLite foreign keys and a five-second busy timeout are enabled on API connections.

@@ -3,7 +3,7 @@
 import { Activity, Check, Clapperboard, Download, FolderKanban, LoaderCircle, Plus, RefreshCw, Trash2, Upload, Video, X } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, api, Dashboard, ProcessingJob, Project, SourceVideo } from "@/lib/api";
+import { ApiError, api, ClipCandidate, Dashboard, ProcessingJob, Project, SourceVideo } from "@/lib/api";
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
@@ -34,6 +34,7 @@ export default function Home() {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [jobs, setJobs] = useState<ProcessingJob[]>([]);
+  const [candidatesByJob, setCandidatesByJob] = useState<Record<string, ClipCandidate[]>>({});
   const [sources, setSources] = useState<SourceVideo[]>([]);
   const [sourceProjectId, setSourceProjectId] = useState<string | null>(null);
   const [uploadingSourceId, setUploadingSourceId] = useState<string | null>(null);
@@ -51,6 +52,15 @@ export default function Home() {
   const selectedProjectId = selected?.id;
   const currentSources = sourceProjectId === selectedProjectId ? sources : [];
 
+  useEffect(() => {
+    const completed = jobs.filter((job) => job.status === "COMPLETED");
+    let active = true;
+    Promise.all(completed.map(async (job) => [job.id, await api.listClipCandidates(job.id)] as const))
+      .then((entries) => { if (active) setCandidatesByJob(Object.fromEntries(entries)); })
+      .catch((cause: unknown) => { if (active) setError(messageFor(cause)); });
+    return () => { active = false; };
+  }, [jobs]);
+
   const refresh = useCallback(async () => {
     try {
       const snapshot = await loadWorkspace();
@@ -64,6 +74,12 @@ export default function Home() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!jobs.some((job) => job.status === "PENDING" || job.status === "RUNNING")) return;
+    const timer = window.setInterval(() => { void refresh(); }, 2000);
+    return () => window.clearInterval(timer);
+  }, [jobs, refresh]);
 
   useEffect(() => {
     let active = true;
@@ -185,13 +201,14 @@ export default function Home() {
     }
   }
 
-  async function startJob() {
-    if (!selected) return;
+  async function startJob(source: SourceVideo) {
+    if (!selected || source.status !== "READY") return;
     setSaving(true);
     setError("");
     try {
-      await api.createJob(selected.id);
-      setNotice("Job added to history. Processing is not available yet.");
+      const job = await api.createJob(selected.id, source.id);
+      setNotice("Clip discovery queued. The local worker will analyze and rank candidates.");
+      setJobs((current) => [job, ...current]);
       await refresh();
     } catch (cause) {
       setError(messageFor(cause));
@@ -276,6 +293,19 @@ export default function Home() {
       setError(messageFor(cause));
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function reviewCandidate(candidate: ClipCandidate, review_status: "KEEP" | "DISCARD") {
+    try {
+      const updated = await api.reviewClipCandidate(candidate.id, review_status);
+      setCandidatesByJob((current) => ({
+        ...current,
+        [candidate.job_id]: (current[candidate.job_id] ?? []).map((item) => item.id === updated.id ? updated : item)
+      }));
+      setNotice(`Candidate marked ${review_status.toLowerCase()}.`);
+    } catch (cause) {
+      setError(messageFor(cause));
     }
   }
 
@@ -383,11 +413,10 @@ export default function Home() {
                   <p className="text-xs text-slate-500">Created {formatDate(selected.created_at)}</p>
                   <div className="flex flex-wrap gap-2">
                     <button className="primary-button" disabled={saving}>{saving ? <LoaderCircle className="animate-spin" size={16} /> : <Check size={16} />}Save details</button>
-                    <button className="secondary-button" disabled={saving} type="button" onClick={() => void startJob()}><Plus size={15} />Record job</button>
                     <button className="danger-button ml-auto" disabled={saving} type="button" onClick={() => void deleteProject()} aria-label="Delete selected project"><Trash2 size={15} />Delete</button>
                   </div>
                 </form>
-                <p className="mt-4 border-t border-white/10 pt-3 text-xs leading-5 text-slate-500">Recording a job saves its history as pending. The video processor is not configured, so no work or progress is simulated.</p>
+                <p className="mt-4 border-t border-white/10 pt-3 text-xs leading-5 text-slate-500">Choose a ready source below to start local transcription and automatic clip discovery.</p>
               </>
             )}
           </section>
@@ -442,6 +471,7 @@ export default function Home() {
                           <span className="min-w-0 flex-1 truncate text-sm text-slate-300" title={label}>{label}</span>
                           {active && source.id !== uploadingSourceId && source.file_size > 0 && <span className="text-xs tabular-nums text-slate-400">{percent}%</span>}
                           {active && <button className="text-xs text-slate-400 underline underline-offset-4 hover:text-white" onClick={() => void cancelSource(source)}>Cancel</button>}
+                          {source.status === "READY" && <button className="secondary-button ml-auto" disabled={saving} onClick={() => void startJob(source)}><Clapperboard size={14} />Find clips</button>}
                           {source.error_message && <span className="basis-full text-xs text-rose-300">{source.error_message}</span>}
                           {source.source_type === "UPLOAD" && source.status === "UPLOADING" && source.id !== uploadingSourceId && <span className="basis-full text-xs text-slate-500">Upload session is waiting for its file transfer.</span>}
                         </li>
@@ -467,6 +497,29 @@ export default function Home() {
                   <time className="w-full text-xs text-slate-600 sm:w-auto" dateTime={job.created_at}>{formatDate(job.created_at)}</time>
                   {job.status === "PENDING" || job.status === "RUNNING" ? <button className="text-xs text-slate-400 underline underline-offset-4 hover:text-white" disabled={saving} onClick={() => void cancelJob(job)}>Cancel</button> : null}
                   {job.error_message ? <span className="basis-full text-xs text-rose-300">{job.error_message}</span> : null}
+                  {job.status === "COMPLETED" && (
+                    <div className="basis-full border-t border-white/[0.07] pt-3">
+                      <p className="mb-2 text-xs font-medium text-slate-400">Ranked clip candidates ({candidatesByJob[job.id]?.length ?? 0})</p>
+                      {!candidatesByJob[job.id] ? <p className="text-xs text-slate-500">Loading candidates…</p> : candidatesByJob[job.id].length === 0 ? <p className="text-xs text-slate-500">No candidates met the ranking criteria.</p> : (
+                        <ul className="grid gap-2 sm:grid-cols-2">
+                          {candidatesByJob[job.id].map((candidate, index) => (
+                            <li key={candidate.id} className="border border-white/[0.08] bg-white/[0.02] p-3">
+                              <div className="flex items-center justify-between gap-3 text-xs">
+                                <span className="font-medium text-lime-200">#{index + 1} · {candidate.score.toFixed(2)} score</span>
+                                <span className="text-slate-500">{Math.floor(candidate.start_seconds / 60)}:{String(Math.floor(candidate.start_seconds % 60)).padStart(2, "0")}–{Math.floor(candidate.end_seconds / 60)}:{String(Math.floor(candidate.end_seconds % 60)).padStart(2, "0")} · {Math.round(candidate.duration_seconds)}s</span>
+                              </div>
+                              <p className="mt-2 line-clamp-3 text-sm leading-5 text-slate-300">{candidate.transcript}</p>
+                              <div className="mt-3 flex items-center gap-3 text-xs">
+                                <span className="text-slate-500">{candidate.review_status.toLowerCase()}</span>
+                                <button className="ml-auto text-emerald-300 underline underline-offset-4" onClick={() => void reviewCandidate(candidate, "KEEP")}>Keep</button>
+                                <button className="text-rose-300 underline underline-offset-4" onClick={() => void reviewCandidate(candidate, "DISCARD")}>Discard</button>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

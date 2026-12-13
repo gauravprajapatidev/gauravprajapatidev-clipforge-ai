@@ -43,6 +43,21 @@ export interface ProcessingJob {
   completed_at: string | null;
 }
 
+export interface ClipCandidate {
+  id: string;
+  job_id: string;
+  source_id: string;
+  start_seconds: number;
+  end_seconds: number;
+  duration_seconds: number;
+  transcript: string;
+  discovery_source: string;
+  score: number;
+  score_signals: Record<string, number>;
+  review_status: "PENDING" | "KEEP" | "DISCARD";
+  created_at: string;
+}
+
 export interface Dashboard {
   project_count: number;
   generated_clip_count: number;
@@ -96,8 +111,11 @@ export const api = {
   updateProject: (id: string, values: Pick<Project, "name" | "description" | "status">) =>
     request<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(values) }),
   deleteProject: (id: string) => request<void>(`/projects/${id}`, { method: "DELETE" }),
-  createJob: (projectId: string) =>
-    request<ProcessingJob>("/jobs", { method: "POST", body: JSON.stringify({ project_id: projectId }) }),
+  createJob: (projectId: string, sourceId: string) =>
+    request<ProcessingJob>("/jobs", { method: "POST", body: JSON.stringify({ project_id: projectId, source_id: sourceId }) }),
+  listClipCandidates: (jobId: string) => request<ClipCandidate[]>(`/jobs/${jobId}/clips`),
+  reviewClipCandidate: (id: string, review_status: "KEEP" | "DISCARD") =>
+    request<ClipCandidate>(`/clips/${id}`, { method: "PATCH", body: JSON.stringify({ review_status }) }),
   listSources: (projectId: string) => request<SourceVideo[]>(`/sources?project_id=${projectId}`),
   initializeUpload: (projectId: string, file: File) =>
     request<SourceVideo>("/sources/uploads", {
