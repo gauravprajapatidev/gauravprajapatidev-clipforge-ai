@@ -13,9 +13,13 @@ def test_migration_creates_schema_and_preserves_legacy_projects() -> None:
         fresh_tables = {
             row[0] for row in fresh.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        assert {"projects", "processing_jobs", "source_videos", "alembic_version"}.issubset(
-            fresh_tables
-        )
+        assert {
+            "projects",
+            "processing_jobs",
+            "source_videos",
+            "transcripts",
+            "alembic_version",
+        }.issubset(fresh_tables)
         fresh.close()
 
         database_path = Path(directory) / "legacy.db"
@@ -40,6 +44,15 @@ def test_migration_creates_schema_and_preserves_legacy_projects() -> None:
             "SELECT name, status, updated_at FROM projects WHERE id=?",
             ("e591d7bd-b853-4d9a-96cf-85effd501337",),
         ).fetchone()
-        assert {"projects", "processing_jobs", "source_videos", "alembic_version"}.issubset(names)
+        assert {
+            "projects",
+            "processing_jobs",
+            "source_videos",
+            "transcripts",
+            "alembic_version",
+        }.issubset(names)
+        assert "media_metadata_json" in {
+            row[1] for row in connection.execute("PRAGMA table_info(source_videos)")
+        }
         assert row == ("Existing", "ACTIVE", "2026-12-10 10:00:00")
         connection.close()

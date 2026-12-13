@@ -9,7 +9,15 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.database import get_session
-from app.models import JobStatus, ProcessingJob, Project, SourceStatus, SourceType, SourceVideo
+from app.models import (
+    JobStatus,
+    ProcessingJob,
+    Project,
+    SourceStatus,
+    SourceType,
+    SourceVideo,
+    Transcript,
+)
 from app.schemas import (
     DashboardRead,
     JobCreate,
@@ -18,6 +26,7 @@ from app.schemas import (
     ProjectRead,
     ProjectUpdate,
     SourceRead,
+    TranscriptRead,
     UploadInitialize,
     UrlSourceCreate,
 )
@@ -309,6 +318,14 @@ def get_job(job_id: UUID, session: Database) -> ProcessingJob:
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
     return job
+
+
+@router.get("/jobs/{job_id}/transcript", response_model=TranscriptRead)
+def get_transcript(job_id: UUID, session: Database) -> TranscriptRead:
+    transcript = session.scalar(select(Transcript).where(Transcript.job_id == str(job_id)))
+    if transcript is None:
+        raise HTTPException(status_code=404, detail="Transcript is not available")
+    return TranscriptRead.from_model(transcript)
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=JobRead)

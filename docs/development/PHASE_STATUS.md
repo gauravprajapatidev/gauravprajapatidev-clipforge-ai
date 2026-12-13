@@ -93,28 +93,31 @@ uv uses `.uv-cache` because the default cache under the user profile is inaccess
 
 ## Phase 3: Media analysis and transcription
 
-**Status:** IN PROGRESS
+**Status:** IMPLEMENTATION COMPLETE; local runtime acceptance remains blocked on machine dependencies and real inference.
 
-### Started
+### Delivered
 
-- Added a safe FFprobe wrapper that extracts duration, frame size/rate, video/audio codecs, channels, and sample rate.
-- Added an FFmpeg wrapper that produces mono 16 kHz PCM WAV for transcription, uses argument arrays without a shell, validates output, and atomically replaces the target.
-- Added a lazy WhisperX adapter with word alignment, typed transcript conversion, configurable model/language/device, and CUDA-to-CPU fallback for CUDA or memory errors.
-- Added fixture/mocked tests for metadata parsing, WAV extraction arguments/output validation, transcript mapping, and CPU fallback.
-- Reviewed WhisperX's stable 3.8.6 release line, license, supported Python range, and Windows CUDA notes. The large inference stack remains uninstalled pending an isolated compatibility check.
+- FFmpeg/FFprobe paths resolve from explicit settings, `CLIPFORGE_FFMPEG_PATH` / `CLIPFORGE_FFPROBE_PATH`, then PATH. A diagnostic checks execution, version, PCM encoder, and FFprobe JSON output (`uv run --package clipforge-worker python -m clipforge.media.diagnostics`).
+- Typed media analysis stores duration, size, container, video/audio presence and codecs, dimensions, frame rates/VFR, pixel format, rotation, and audio stream metadata. A decode pass rejects corrupt/truncated video before transcription.
+- Audio extraction uses argument arrays, bounded file-backed subprocess output, timeouts/cancellation, validates a nonempty mono 16 kHz signed 16-bit PCM WAV, and atomically replaces output only after validation.
+- Added a new Alembic revision for source media metadata and per-job transcripts. The isolated worker claims persistent pending jobs through the existing pipeline abstraction, advances analysis/transcription stages, stores word-level output, records failures/cancellation, and marks interrupted `RUNNING` jobs failed on worker restart. Read transcript data at `GET /api/v1/jobs/{job_id}/transcript`.
+- Added `services/transcriber/pyproject.toml` and its independent `uv.lock`. Resolution succeeded for Python 3.11/Windows with WhisperX 3.8.6, PyTorch/torchvision/torchaudio 2.8.0/0.23.0/2.8.0 CUDA 12.8 wheels, CTranslate2 4.9.3, faster-whisper 1.2.1, Pyannote Audio 4.2.0, and TorchCodec 0.7.0. Lock resolution does not install packages or verify runtime inference.
+- Install the AI environment with `uv sync --project services/transcriber`; start its persistent worker with `uv run --project services/transcriber clipforge-process-jobs`.
 
-### Verification
+### Local machine setup
 
-| Command/check | Result |
-| --- | --- |
-| `uv --cache-dir .uv-cache run pytest --basetemp .pytest_cache/phase3-start` | 29 passed, 1 upstream Starlette/httpx deprecation warning |
-| `uv --cache-dir .uv-cache run ruff check .` | Passed |
-| `uv --cache-dir .uv-cache run ruff format --check .` | Passed |
+The current machine has not had FFmpeg/FFprobe or AI packages installed. Get a Windows build from a provider linked by the [FFmpeg download page](https://ffmpeg.org/download.html), extract it, and either add its `bin` directory to PATH or set the two `CLIPFORGE_*_PATH` values to `ffmpeg.exe` and `ffprobe.exe`. For the current PowerShell session:
 
-### Remaining gates
+```powershell
+$env:CLIPFORGE_FFMPEG_PATH = 'C:\tools\ffmpeg\bin\ffmpeg.exe'
+$env:CLIPFORGE_FFPROBE_PATH = 'C:\tools\ffmpeg\bin\ffprobe.exe'
+uv run --package clipforge-worker python -m clipforge.media.diagnostics
+```
 
-- FFmpeg and FFprobe are not installed or on PATH in this environment. Real media probe/extraction tests are not yet possible.
-- WhisperX, PyTorch, and model weights are not installed. No real transcription, Windows CUDA, VRAM, or CPU inference claim is made.
-- The adapters are not yet invoked by a processing job stage, and transcript data is not persisted. Phase 3 remains in progress.
+Use Windows Environment Variables to persist those values or add the `bin` directory to user PATH, then restart the terminal. No binaries are downloaded by ClipForge.
 
-Next: resolve WhisperX and PyTorch in an isolated Windows environment, install/verify FFmpeg/FFprobe, run a real media fixture through probe and extraction, then run one CPU/GPU transcription smoke test before wiring the stage into orchestration.
+WhisperX's Windows CUDA guide calls for CUDA Toolkit 12.8. The resolved lock pins the matching PyTorch CUDA 12.8 wheels. CTranslate2 documents separate CUDA/cuDNN runtime requirements for GPU speech recognition, so Torch wheel resolution alone does not establish GPU readiness. It does not establish compatibility with the installed driver/toolkit or the RTX 4050 until the runtime smoke test passes. Run CPU and CUDA inference against the same short local sample, record latency and peak VRAM/RAM, and confirm CPU fallback on GPU OOM before enabling automatic processing.
+
+### Verification state
+
+The Phase 3 automated tests cover the local metadata and extraction contracts with deterministic fake subprocesses, plus API migration and transcript persistence. Real FFmpeg media decode/extraction, WhisperX CPU/CUDA inference, model download, and measured resource use are not claimed until the relevant dependencies and local media fixture are available. The pasted acceptance prompt ends at “Validate the” in Task E, so its remaining hardware acceptance criteria were not available.

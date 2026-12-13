@@ -11,6 +11,9 @@ dependencies = [
   "clipforge-worker[download]>=0.1.0"
 ]
 
+[project.scripts]
+clipforge-process-jobs = "app.worker:main"
+
 [tool.uv.sources]
 clipforge-worker = { workspace = true }
 

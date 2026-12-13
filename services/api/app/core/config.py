@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     max_upload_mb: int = Field(default=2048, ge=1, le=2048)
     environment: Literal["development", "production"] = "development"
     web_origin: str = "http://localhost:3000"
+    ffmpeg_path: str | None = None
+    ffprobe_path: str | None = None
 
     @field_validator("host")
     @classmethod

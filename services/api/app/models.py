@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import uuid4
@@ -94,6 +95,7 @@ class SourceVideo(Base):
     file_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     bytes_received: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_message: Mapped[str | None] = mapped_column(Text)
+    media_metadata_json: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False, index=True
     )
@@ -104,6 +106,10 @@ class SourceVideo(Base):
         nullable=False,
     )
     project: Mapped[Project] = relationship(back_populates="sources")
+
+    @property
+    def media_metadata(self) -> dict[str, object] | None:
+        return json.loads(self.media_metadata_json) if self.media_metadata_json else None
 
 
 class ProcessingJob(Base):
@@ -144,3 +150,23 @@ class ProcessingJob(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     project: Mapped[Project] = relationship(back_populates="jobs")
+
+
+class Transcript(Base):
+    __tablename__ = "transcripts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    job_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("processing_jobs.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    source_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("source_videos.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    language: Mapped[str | None] = mapped_column(String(32))
+    words_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
+    )

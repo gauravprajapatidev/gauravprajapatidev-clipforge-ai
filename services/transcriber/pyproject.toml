@@ -1,0 +1,22 @@
+[project]
+name = "clipforge-transcriber"
+version = "0.1.0"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "clipforge-api",
+  "whisperx==3.8.6",
+  "torch==2.8.0",
+  "torchvision==0.23.0",
+  "torchaudio==2.8.0",
+]
+
+[tool.uv.sources]
+clipforge-api = { path = "../api" }
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+torchaudio = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

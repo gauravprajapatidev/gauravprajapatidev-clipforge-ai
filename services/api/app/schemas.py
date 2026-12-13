@@ -1,3 +1,4 @@
+import json
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -71,6 +72,7 @@ class SourceRead(BaseModel):
     file_size: int
     bytes_received: int
     error_message: str | None
+    media_metadata: dict[str, object] | None
     created_at: datetime
     updated_at: datetime
 
@@ -89,6 +91,24 @@ class JobRead(BaseModel):
     updated_at: datetime
     started_at: datetime | None
     completed_at: datetime | None
+
+
+class TranscriptRead(BaseModel):
+    job_id: str
+    source_id: str
+    language: str | None
+    words: list[dict[str, object]]
+    created_at: datetime
+
+    @classmethod
+    def from_model(cls, transcript: object) -> "TranscriptRead":
+        return cls(
+            job_id=transcript.job_id,
+            source_id=transcript.source_id,
+            language=transcript.language,
+            words=json.loads(transcript.words_json),
+            created_at=transcript.created_at,
+        )
 
 
 class DashboardRead(BaseModel):
