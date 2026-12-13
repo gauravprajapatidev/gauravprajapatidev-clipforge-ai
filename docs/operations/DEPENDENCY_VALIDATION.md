@@ -84,6 +84,12 @@ The upstream project identifies FFmpeg/FFprobe and `yt-dlp-ejs` plus a JavaScrip
 
 URL checks require HTTPS/port 443 and public DNS results at API submission and inside the downloader adapter. yt-dlp requests use a temporary loopback HTTPS CONNECT proxy that resolves and pins every destination to globally routable IPs; redirects and extracted media hosts pass through the same check. The proxy fails closed for non-HTTPS traffic. Keep the API bound to loopback and use source URLs from trusted sites.
 
+## Phase 3 media and transcription
+
+The worker now contains FFmpeg/FFprobe adapters and a lazy WhisperX adapter, but neither FFmpeg nor the AI stack is installed in the current environment. Adapter tests use local fixtures and mocked subprocess/model calls; they do not establish runtime compatibility.
+
+WhisperX 3.8.6 is the latest stable release in the upstream release list; 3.8.7rc1 is a pre-release. The upstream project metadata reports Python `>=3.10,<3.14`, BSD-2-Clause, and dependencies including CTranslate2, PyTorch 2.8.x/torchvision 0.23.x, Pyannote Audio 4, and TorchCodec. Its Windows setup notes CUDA Toolkit 12.8 for GPU operation. Keep this stack in an isolated Python environment until dependency resolution, FFmpeg/TorchCodec decoding, CUDA detection, and CPU fallback are smoke-tested. Do not add model weights or Hugging Face credentials to the repository. [WhisperX release list](https://github.com/m-bain/whisperX/releases), [project metadata](https://github.com/m-bain/whisperX/blob/main/pyproject.toml), [installation guidance](https://github.com/m-bain/whisperX#setup).
+
 ## Sources
 
 - [yt-dlp repository and installation/dependency notes](https://github.com/yt-dlp/yt-dlp)

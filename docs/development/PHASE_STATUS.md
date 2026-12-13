@@ -91,6 +91,30 @@ uv uses `.uv-cache` because the default cache under the user profile is inaccess
 - Jobs can reference ready sources but remain pending; transcription, discovery, rendering, and clip export are not part of Phase 2.
 - Starlette emits one upstream httpx TestClient deprecation warning.
 
-## Phase 3 prerequisites
+## Phase 3: Media analysis and transcription
 
-Phase 3 can begin with FFmpeg/FFprobe installation and media probing, then audio extraction/transcription adapters. Keep model installation isolated and retain the local-only processing constraint.
+**Status:** IN PROGRESS
+
+### Started
+
+- Added a safe FFprobe wrapper that extracts duration, frame size/rate, video/audio codecs, channels, and sample rate.
+- Added an FFmpeg wrapper that produces mono 16 kHz PCM WAV for transcription, uses argument arrays without a shell, validates output, and atomically replaces the target.
+- Added a lazy WhisperX adapter with word alignment, typed transcript conversion, configurable model/language/device, and CUDA-to-CPU fallback for CUDA or memory errors.
+- Added fixture/mocked tests for metadata parsing, WAV extraction arguments/output validation, transcript mapping, and CPU fallback.
+- Reviewed WhisperX's stable 3.8.6 release line, license, supported Python range, and Windows CUDA notes. The large inference stack remains uninstalled pending an isolated compatibility check.
+
+### Verification
+
+| Command/check | Result |
+| --- | --- |
+| `uv --cache-dir .uv-cache run pytest --basetemp .pytest_cache/phase3-start` | 29 passed, 1 upstream Starlette/httpx deprecation warning |
+| `uv --cache-dir .uv-cache run ruff check .` | Passed |
+| `uv --cache-dir .uv-cache run ruff format --check .` | Passed |
+
+### Remaining gates
+
+- FFmpeg and FFprobe are not installed or on PATH in this environment. Real media probe/extraction tests are not yet possible.
+- WhisperX, PyTorch, and model weights are not installed. No real transcription, Windows CUDA, VRAM, or CPU inference claim is made.
+- The adapters are not yet invoked by a processing job stage, and transcript data is not persisted. Phase 3 remains in progress.
+
+Next: resolve WhisperX and PyTorch in an isolated Windows environment, install/verify FFmpeg/FFprobe, run a real media fixture through probe and extraction, then run one CPU/GPU transcription smoke test before wiring the stage into orchestration.
