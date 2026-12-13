@@ -436,7 +436,7 @@ wheels = [
 [[package]]
 name = "clipforge-api"
 version = "0.1.0"
-source = { virtual = "services/api" }
+source = { editable = "services/api" }
 dependencies = [
     { name = "alembic" },
     { name = "clipforge-worker", extra = ["download"] },

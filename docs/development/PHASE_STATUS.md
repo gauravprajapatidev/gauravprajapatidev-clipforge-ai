@@ -93,7 +93,7 @@ uv uses `.uv-cache` because the default cache under the user profile is inaccess
 
 ## Phase 3: Media analysis and transcription
 
-**Status:** IMPLEMENTATION COMPLETE; local runtime acceptance remains blocked on machine dependencies and real inference.
+**Status:** IMPLEMENTATION COMPLETE; visible media, CPU, CUDA, and persistent-worker smoke checks passed.
 
 ### Delivered
 
@@ -101,12 +101,14 @@ uv uses `.uv-cache` because the default cache under the user profile is inaccess
 - Typed media analysis stores duration, size, container, video/audio presence and codecs, dimensions, frame rates/VFR, pixel format, rotation, and audio stream metadata. A decode pass rejects corrupt/truncated video before transcription.
 - Audio extraction uses argument arrays, bounded file-backed subprocess output, timeouts/cancellation, validates a nonempty mono 16 kHz signed 16-bit PCM WAV, and atomically replaces output only after validation.
 - Added a new Alembic revision for source media metadata and per-job transcripts. The isolated worker claims persistent pending jobs through the existing pipeline abstraction, advances analysis/transcription stages, stores word-level output, records failures/cancellation, and marks interrupted `RUNNING` jobs failed on worker restart. Read transcript data at `GET /api/v1/jobs/{job_id}/transcript`.
-- Added `services/transcriber/pyproject.toml` and its independent `uv.lock`. Resolution succeeded for Python 3.11/Windows with WhisperX 3.8.6, PyTorch/torchvision/torchaudio 2.8.0/0.23.0/2.8.0 CUDA 12.8 wheels, CTranslate2 4.9.3, faster-whisper 1.2.1, Pyannote Audio 4.2.0, and TorchCodec 0.7.0. Lock resolution does not install packages or verify runtime inference.
-- Install the AI environment with `uv sync --project services/transcriber`; start its persistent worker with `uv run --project services/transcriber clipforge-process-jobs`.
+- Added `services/transcriber/pyproject.toml` and its independent `uv.lock`. Installed Python 3.11/Windows with WhisperX 3.8.6, PyTorch/torchvision/torchaudio 2.8.0/0.23.0/2.8.0 CUDA 12.8 wheels, CTranslate2 4.9.3, faster-whisper 1.2.1, Pyannote Audio 4.2.0, and TorchCodec 0.7.0. Lock and install are isolated from the API `.venv`.
+- The transcription runtime passes a real CPU and CUDA run on an 11-second English speech clip using WhisperX `tiny`: both returned 22 aligned words. The persistent worker then processed an 11-second local video with the default `base` model on CUDA, persisted 22 words, and completed the job at 100%.
+- The detected device is NVIDIA GeForce RTX 4050 Laptop GPU; Torch reports CUDA 12.8 and available, and CTranslate2 reports one CUDA device. Peak RAM/VRAM was not sampled.
+- Start the persistent worker with `uv run --project services/transcriber clipforge-process-jobs`.
 
 ### Local machine setup
 
-The current machine has not had FFmpeg/FFprobe or AI packages installed. Get a Windows build from a provider linked by the [FFmpeg download page](https://ffmpeg.org/download.html), extract it, and either add its `bin` directory to PATH or set the two `CLIPFORGE_*_PATH` values to `ffmpeg.exe` and `ffprobe.exe`. For the current PowerShell session:
+FFmpeg 9.1 Essentials from Chocolatey is on PATH (`C:\ProgramData\chocolatey\bin\ffmpeg.EXE` and `ffprobe.EXE`). The diagnostic reports both available, version 9.1, the `pcm_s16le` encoder, FFprobe JSON support, and `Media processing: Ready: true`. Explicit `CLIPFORGE_*_PATH` settings are optional while PATH resolves both programs. To override them for a PowerShell session:
 
 ```powershell
 $env:CLIPFORGE_FFMPEG_PATH = 'C:\tools\ffmpeg\bin\ffmpeg.exe'
@@ -114,10 +116,12 @@ $env:CLIPFORGE_FFPROBE_PATH = 'C:\tools\ffmpeg\bin\ffprobe.exe'
 uv run --package clipforge-worker python -m clipforge.media.diagnostics
 ```
 
-Use Windows Environment Variables to persist those values or add the `bin` directory to user PATH, then restart the terminal. No binaries are downloaded by ClipForge.
+Use Windows Environment Variables to persist those overrides. No binaries are downloaded by ClipForge.
 
-WhisperX's Windows CUDA guide calls for CUDA Toolkit 12.8. The resolved lock pins the matching PyTorch CUDA 12.8 wheels. CTranslate2 documents separate CUDA/cuDNN runtime requirements for GPU speech recognition, so Torch wheel resolution alone does not establish GPU readiness. It does not establish compatibility with the installed driver/toolkit or the RTX 4050 until the runtime smoke test passes. Run CPU and CUDA inference against the same short local sample, record latency and peak VRAM/RAM, and confirm CPU fallback on GPU OOM before enabling automatic processing.
+Real media smoke checks passed on generated local fixtures: a one-second MP4 probed as 320×240 MPEG-4/AAC, full video decode succeeded, and extraction produced a 32,078-byte mono 16 kHz signed 16-bit WAV. A silent MP4 was identified with `has_audio: false`; a truncated MP4 was rejected by FFprobe (`moov atom not found`).
+
+The WhisperX Windows setup guide calls for CUDA Toolkit 12.8; the installed CUDA 12.8 Torch wheel and CTranslate2 runtime both passed actual inference without `nvcc` present. CPU and CUDA `tiny` runs returned the same 22 word-aligned tokens. The persistent default-model worker also passed on CUDA. A non-blocking Pyannote warning remains: TorchCodec 0.7.0 could not load its Windows FFmpeg decoder DLLs with FFmpeg 9.1. ASR and alignment passed, but diarization/TorchCodec decoding has not been validated. Peak VRAM/RAM profiling and the remainder of Task E are open; the pasted prompt ends mid-sentence after “Validate the”.
 
 ### Verification state
 
-The Phase 3 automated tests cover the local metadata and extraction contracts with deterministic fake subprocesses, plus API migration and transcript persistence. Real FFmpeg media decode/extraction, WhisperX CPU/CUDA inference, model download, and measured resource use are not claimed until the relevant dependencies and local media fixture are available. The pasted acceptance prompt ends at “Validate the” in Task E, so its remaining hardware acceptance criteria were not available.
+The Phase 3 automated tests cover media metadata/extraction, cancellation/timeouts, API migration, transcript persistence, worker completion, and restart recovery. Real FFmpeg probe/decode/extraction and real CPU/CUDA WhisperX inference were also exercised. Remaining scope is limited to peak resource profiling, TorchCodec-backed Pyannote operations, and hardware acceptance details omitted because the pasted prompt ends at “Validate the” in Task E.

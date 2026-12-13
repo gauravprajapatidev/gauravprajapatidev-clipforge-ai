@@ -68,11 +68,12 @@ Retain the current modular monolith: Next.js UI -> localhost FastAPI -> persiste
 - [x] Review official dependency metadata and license for yt-dlp, WhisperX, ClipsAI, and Pyannote.
 - [x] Identify unresolved Windows/CUDA and dependency-interaction checks without claiming unsupported compatibility.
 - [x] Run existing Python tests: 3 passed.
-- [ ] Resolve and install an isolated full AI dependency set.
-- [ ] Install FFmpeg/FFprobe and run media smoke tests.
-- [ ] Run a real CUDA WhisperX inference and measure VRAM/RAM.
+- [x] Resolve and install an isolated AI dependency set.
+- [x] Install FFmpeg/FFprobe and run real media smoke tests.
+- [x] Run real CPU and CUDA WhisperX inference and persistent-worker transcription.
+- [ ] Measure peak inference VRAM and RAM.
 
-The remaining unchecked items require changing the machine environment and downloading large dependencies/models; Phase 0 records them as explicit gates rather than treating missing tools as successful tests.
+Peak memory measurement remains open. WhisperX CPU/CUDA inference, FFmpeg/FFprobe execution, model loading, and persistent transcript writes have since passed on this machine.
 
 Phase 1 added only the web tooling dependencies needed for the declared Tailwind CSS v4 setup and browser acceptance tests. It did not add or install any video/AI inference dependency.
 
@@ -86,11 +87,13 @@ URL checks require HTTPS/port 443 and public DNS results at API submission and i
 
 ## Phase 3 media and transcription
 
-The worker includes FFmpeg/FFprobe adapters and a lazy WhisperX adapter. The independent `services/transcriber/uv.lock` now resolves on Python 3.11 for Windows. It pins WhisperX 3.8.6, Torch 2.8.0+cu128, torchvision 0.23.0+cu128, torchaudio 2.8.0+cu128, CTranslate2 4.9.3, faster-whisper 1.2.1, Pyannote Audio 4.2.0, and TorchCodec 0.7.0. This is a resolver result, not a package installation or runtime compatibility result. Lock with `uv lock --project services/transcriber`; install only into its own environment with `uv sync --project services/transcriber`.
+The independent `services/transcriber/uv.lock` resolves and is installed in its own Python 3.11 Windows environment. It pins WhisperX 3.8.6, Torch 2.8.0+cu128, torchvision 0.23.0+cu128, torchaudio 2.8.0+cu128, CTranslate2 4.9.3, faster-whisper 1.2.1, Pyannote Audio 4.2.0, and TorchCodec 0.7.0. Rebuild with `uv sync --project services/transcriber --locked`; this does not install into the API `.venv`.
 
-WhisperX 3.8.6 is the latest stable release shown upstream; 3.8.7rc1 is a pre-release. Upstream metadata supports Python `>=3.10,<3.14` and its Windows setup notes CUDA Toolkit 12.8. The lock includes Windows CUDA 12.8 wheels for all three PyTorch packages. CTranslate2 documents its own CUDA and cuDNN requirements for GPU speech recognition, so Torch's CUDA build alone is insufficient proof. FFmpeg/TorchCodec decoding, actual CUDA execution, CPU inference, model loading, and fallback remain to be smoke-tested on this machine. No model weights or Hugging Face credentials belong in the repository. [WhisperX release list](https://github.com/m-bain/whisperX/releases), [project metadata](https://github.com/m-bain/whisperX/blob/main/pyproject.toml), [Windows installation guidance](https://github.com/m-bain/whisperX#setup), [PyTorch 2.8.0 wheel commands](https://pytorch.org/get-started/previous-versions/), [CTranslate2 CUDA requirements](https://opennmt.net/CTranslate2/installation.html).
+WhisperX 3.8.6 is the latest stable release shown upstream; 3.8.7rc1 is a pre-release. Upstream metadata supports Python `>=3.10,<3.14` and documents CUDA Toolkit 12.8 for Windows. Runtime checks passed: Torch reports CUDA 12.8 and the RTX 4050 available, CTranslate2 reports one CUDA device, and WhisperX `tiny` returned 22 aligned words on both CPU and CUDA. The persistent worker then ran its default `base` model on CUDA and persisted the same 22 words for an 11-second video. This confirms the chosen local stack for ASR/alignment, without claiming peak memory measurements. [WhisperX release list](https://github.com/m-bain/whisperX/releases), [project metadata](https://github.com/m-bain/whisperX/blob/main/pyproject.toml), [Windows installation guidance](https://github.com/m-bain/whisperX#setup), [PyTorch 2.8.0 wheel commands](https://pytorch.org/get-started/previous-versions/), [CTranslate2 CUDA requirements](https://opennmt.net/CTranslate2/installation.html).
 
-Configure the local FFmpeg executables via PATH or `CLIPFORGE_FFMPEG_PATH` and `CLIPFORGE_FFPROBE_PATH`, then check them with `uv run --package clipforge-worker python -m clipforge.media.diagnostics`. Windows builds are linked from the [FFmpeg download page](https://ffmpeg.org/download.html). The current machine still has no FFmpeg or FFprobe on PATH, and no system binaries were installed.
+Pyannote emits a TorchCodec warning because its Windows decoder DLLs did not load with FFmpeg 9.1 Essentials; it reports FFmpeg 4–7 support. WhisperX's FFmpeg-based ASR and alignment completed despite this warning. Pyannote/TorchCodec decoding and diarization remain unvalidated and should not be enabled based on these checks.
+
+The machine's Chocolatey FFmpeg 9.1 Essentials binaries resolve from `C:\ProgramData\chocolatey\bin`. The diagnostic passed executable, version, PCM encoder, and FFprobe JSON checks. Real generated media checks covered metadata, full decode, 16 kHz mono PCM WAV extraction, silent video, and truncated MP4 rejection. Rerun the diagnostic with `uv run --package clipforge-worker python -m clipforge.media.diagnostics`. Windows build providers are linked from the [FFmpeg download page](https://ffmpeg.org/download.html).
 
 ## Sources
 
