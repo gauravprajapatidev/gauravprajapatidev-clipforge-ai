@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
@@ -13,6 +14,7 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.responses import FileResponse
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -20,6 +22,7 @@ from app.core.config import settings
 from app.database import get_session
 from app.models import (
     ClipCandidate,
+    ClipRender,
     JobStatus,
     ProcessingJob,
     Project,
@@ -31,12 +34,14 @@ from app.models import (
 from app.schemas import (
     ClipCandidateRead,
     ClipCandidateReview,
+    ClipRenderRead,
     DashboardRead,
     JobCreate,
     JobRead,
     ProjectCreate,
     ProjectRead,
     ProjectUpdate,
+    RenderPreferencesInput,
     SourceRead,
     TranscriptRead,
     UploadInitialize,
@@ -101,6 +106,26 @@ def delete_project(project_id: UUID, session: Database) -> Response:
     sources = list(
         session.scalars(select(SourceVideo).where(SourceVideo.project_id == str(project_id)))
     )
+    project_candidate_ids = (
+        select(ClipCandidate.id)
+        .join(ProcessingJob, ProcessingJob.id == ClipCandidate.job_id)
+        .where(ProcessingJob.project_id == str(project_id))
+    )
+    renders = list(
+        session.scalars(
+            select(ClipRender).where(ClipRender.candidate_id.in_(project_candidate_ids))
+        )
+    )
+    render_root = (Path(settings.storage_dir) / "renders").resolve()
+    for render in renders:
+        if render.status in {"PENDING", "RUNNING"}:
+            render.status = "CANCELLED"
+            render.completed_at = datetime.now(UTC)
+        if render.output_path:
+            output = Path(render.output_path).resolve()
+            if output.is_relative_to(render_root):
+                output.unlink(missing_ok=True)
+    session.commit()
     for source in sources:
         cancel_source_task(source.id)
         if source.stored_path:
@@ -416,6 +441,83 @@ def review_clip_candidate(
     return ClipCandidateRead.from_model(candidate)
 
 
+@router.post(
+    "/clips/{candidate_id}/renders",
+    response_model=ClipRenderRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def create_clip_render(
+    candidate_id: UUID, payload: RenderPreferencesInput, session: Database
+) -> ClipRender:
+    candidate = session.get(ClipCandidate, str(candidate_id))
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Clip candidate not found")
+    job = session.get(ProcessingJob, candidate.job_id)
+    source = session.get(SourceVideo, candidate.source_id)
+    if (
+        job is None
+        or source is None
+        or job.source_id != candidate.source_id
+        or job.project_id != source.project_id
+        or not source.stored_path
+        or source.status != SourceStatus.READY
+    ):
+        raise HTTPException(status_code=404, detail="Clip candidate not found")
+    if candidate.review_status == "DISCARD":
+        raise HTTPException(status_code=409, detail="Discarded candidates cannot be rendered")
+    candidate.review_status = "KEEP"
+    render = ClipRender(
+        candidate_id=candidate.id,
+        preferences_json=payload.model_dump_json(),
+        status="PENDING",
+        progress=0,
+    )
+    session.add(render)
+    session.commit()
+    session.refresh(render)
+    return ClipRenderRead.from_model(render)
+
+
+@router.get("/clips/{candidate_id}/renders", response_model=list[ClipRenderRead])
+def list_clip_renders(candidate_id: UUID, session: Database) -> list[ClipRenderRead]:
+    candidate = session.get(ClipCandidate, str(candidate_id))
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="Clip candidate not found")
+    renders = session.scalars(
+        select(ClipRender)
+        .where(ClipRender.candidate_id == candidate.id)
+        .order_by(ClipRender.created_at)
+    )
+    return [ClipRenderRead.from_model(item) for item in renders]
+
+
+@router.post("/renders/{render_id}/cancel", response_model=ClipRenderRead)
+def cancel_clip_render(render_id: UUID, session: Database) -> ClipRenderRead:
+    render = session.get(ClipRender, str(render_id))
+    if render is None:
+        raise HTTPException(status_code=404, detail="Render not found")
+    if render.status not in {"PENDING", "RUNNING"}:
+        raise HTTPException(status_code=409, detail="Render is no longer active")
+    render.status = "CANCELLED"
+    render.error_message = None
+    render.completed_at = datetime.now(UTC)
+    session.commit()
+    session.refresh(render)
+    return ClipRenderRead.from_model(render)
+
+
+@router.get("/renders/{render_id}/download")
+def download_clip_render(render_id: UUID, session: Database) -> FileResponse:
+    render = session.get(ClipRender, str(render_id))
+    if render is None or render.status != "COMPLETED" or not render.output_path:
+        raise HTTPException(status_code=404, detail="Rendered clip not found")
+    root = (Path(settings.storage_dir) / "renders").resolve()
+    output = Path(render.output_path).resolve()
+    if not output.is_relative_to(root) or not output.is_file():
+        raise HTTPException(status_code=404, detail="Rendered clip not found")
+    return FileResponse(output, media_type="video/mp4", filename=f"clip-{render.id}.mp4")
+
+
 @router.post("/jobs/{job_id}/cancel", response_model=JobRead)
 def cancel_job(job_id: UUID, session: Database) -> ProcessingJob:
     job = session.get(ProcessingJob, str(job_id))
@@ -447,9 +549,15 @@ def dashboard(session: Database) -> DashboardRead:
         )
         or 0
     )
+    generated_clip_count = (
+        session.scalar(
+            select(func.count()).select_from(ClipRender).where(ClipRender.status == "COMPLETED")
+        )
+        or 0
+    )
     return DashboardRead(
         project_count=project_count,
-        generated_clip_count=0,
+        generated_clip_count=generated_clip_count,
         active_job_count=active_jobs,
         processing_available=False,
         recent_projects=[ProjectRead.model_validate(item) for item in projects],
@@ -471,5 +579,5 @@ def capabilities() -> dict[str, object]:
         "url_download": True,
         "transcription": True,
         "clip_discovery": True,
-        "rendering": False,
+        "rendering": True,
     }

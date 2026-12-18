@@ -4,6 +4,8 @@ from pathlib import Path
 import app.worker as processing_worker
 from app.database import Base
 from app.models import (
+    ClipCandidate,
+    ClipRender,
     JobStatus,
     ProcessingJob,
     Project,
@@ -135,17 +137,132 @@ def test_worker_marks_stale_running_jobs_failed(tmp_path: Path, monkeypatch) -> 
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(processing_worker, "SessionLocal", sessions)
+    monkeypatch.setattr(processing_worker.settings, "storage_dir", str(tmp_path))
     with sessions.begin() as session:
         project = Project(name="Restart")
         session.add(project)
         session.flush()
-        job = ProcessingJob(project_id=project.id, status=JobStatus.RUNNING)
+        source = SourceVideo(
+            project_id=project.id,
+            source_type=SourceType.UPLOAD,
+            status=SourceStatus.READY,
+            stored_path="sources/restart.mp4",
+            file_size=1,
+            bytes_received=1,
+        )
+        session.add(source)
+        session.flush()
+        job = ProcessingJob(project_id=project.id, source_id=source.id, status=JobStatus.RUNNING)
         session.add(job)
         session.flush()
+        candidate = ClipCandidate(
+            job_id=job.id,
+            source_id=source.id,
+            start_seconds=1,
+            end_seconds=3,
+            transcript="Interrupted render candidate.",
+            discovery_source="fixture",
+            score=0.7,
+            score_signals_json="{}",
+            score_explanations_json="{}",
+            score_version="test",
+            diagnostics_json="[]",
+        )
+        session.add(candidate)
+        session.flush()
+        render = ClipRender(
+            candidate_id=candidate.id,
+            status="RUNNING",
+            preferences_json="{}",
+            progress=50,
+        )
+        session.add(render)
+        session.flush()
         job_id = job.id
+        render_id = render.id
+    render_root = tmp_path / "renders"
+    render_root.mkdir()
+    (render_root / f"{render_id}.mp4").write_bytes(b"orphaned final")
+    (render_root / f".{render_id}.deadbeef.partial.mp4").write_bytes(b"partial")
     assert processing_worker.recover_interrupted_jobs() == 1
     with sessions() as session:
         recovered = session.get(ProcessingJob, job_id)
+        interrupted_render = session.get(ClipRender, render_id)
         assert recovered.status == JobStatus.FAILED
         assert "stopped" in recovered.error_message
+        assert interrupted_render.status == "FAILED"
+        assert not (render_root / f"{render_id}.mp4").exists()
+        assert not list(render_root.glob(f".{render_id}.*.partial.mp4"))
+    engine.dispose()
+
+
+def test_worker_renders_persisted_candidate_and_records_output(tmp_path: Path, monkeypatch) -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(processing_worker, "SessionLocal", sessions)
+    monkeypatch.setattr(processing_worker.settings, "storage_dir", str(tmp_path))
+    source_path = tmp_path / "sources" / "source.mp4"
+    source_path.parent.mkdir()
+    source_path.write_bytes(b"local fixture")
+    with sessions.begin() as session:
+        project = Project(name="Render worker")
+        session.add(project)
+        session.flush()
+        source = SourceVideo(
+            project_id=project.id,
+            source_type=SourceType.UPLOAD,
+            status=SourceStatus.READY,
+            stored_path="sources/source.mp4",
+            file_size=13,
+            bytes_received=13,
+        )
+        session.add(source)
+        session.flush()
+        job = ProcessingJob(project_id=project.id, source_id=source.id, status=JobStatus.COMPLETED)
+        session.add(job)
+        session.flush()
+        candidate = ClipCandidate(
+            job_id=job.id,
+            source_id=source.id,
+            start_seconds=1,
+            end_seconds=4,
+            transcript="A selected candidate for rendering.",
+            discovery_source="fixture",
+            score=0.8,
+            score_signals_json="{}",
+            score_explanations_json="{}",
+            score_version="test",
+            diagnostics_json="[]",
+        )
+        session.add(candidate)
+        session.flush()
+        render = ClipRender(
+            candidate_id=candidate.id,
+            status="PENDING",
+            preferences_json='{"width":360,"height":640,"aspect_ratio":"9:16","container":"mp4","video_codec":"h264","audio_codec":"aac"}',
+            progress=0,
+        )
+        session.add(render)
+        session.flush()
+        render_id = render.id
+
+    class FakeRenderer:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def render_vertical(self, _source, _start, _end, output, _cancelled=None):
+            output.write_bytes(b"rendered fixture")
+            return output
+
+    monkeypatch.setattr(processing_worker, "FFmpegVideoRenderer", FakeRenderer)
+
+    assert processing_worker.process_one()
+
+    with sessions() as session:
+        rendered = session.get(ClipRender, render_id)
+        assert rendered.status == "COMPLETED"
+        assert rendered.file_size_bytes == len(b"rendered fixture")
+        assert rendered.duration_seconds == 3
+        assert Path(rendered.output_path).read_bytes() == b"rendered fixture"
     engine.dispose()

@@ -53,6 +53,15 @@ test("loads, filters, sorts, and reviews persisted clip candidates", async ({ pa
   await expect(cards).toHaveCount(3);
   await cards.nth(0).getByRole("button", { name: "Keep" }).click();
   await expect(cards.nth(0).getByText("keep", { exact: true })).toBeVisible();
+  await page.getByLabel("Render format").selectOption("1080x1080");
+  const renderResponse = page.waitForResponse((response) =>
+    response.request().method() === "POST" && response.url().includes("/renders")
+  );
+  await cards.nth(0).getByRole("button", { name: "Render clip" }).click();
+  await expect(cards.nth(0).getByText("Render · pending")).toBeVisible();
+  const queuedRender = await renderResponse;
+  expect(queuedRender.status()).toBe(202);
+  expect((await queuedRender.json()).preferences.aspect_ratio).toBe("1:1");
   await cards.nth(1).getByRole("button", { name: "Discard" }).click();
   await expect(cards.nth(1).getByText("discard", { exact: true })).toBeVisible();
 

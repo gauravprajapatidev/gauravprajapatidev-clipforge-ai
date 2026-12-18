@@ -226,6 +226,31 @@ class ClipCandidate(Base):
     )
 
 
+class ClipRender(Base):
+    __tablename__ = "clip_renders"
+    __table_args__ = (
+        CheckConstraint("status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED')"),
+        CheckConstraint("progress >= 0 AND progress <= 100"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    candidate_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("clip_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING", index=True)
+    preferences_json: Mapped[str] = mapped_column(Text, nullable=False)
+    output_path: Mapped[str | None] = mapped_column(Text)
+    file_size_bytes: Mapped[int | None] = mapped_column(Integer)
+    duration_seconds: Mapped[float | None] = mapped_column()
+    error_message: Mapped[str | None] = mapped_column(Text)
+    progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 _CANDIDATE_OWNER_TRIGGER = """
 CREATE TRIGGER IF NOT EXISTS trg_clip_candidate_owner_{operation}
 BEFORE {operation} ON clip_candidates

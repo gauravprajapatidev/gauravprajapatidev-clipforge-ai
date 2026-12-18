@@ -63,6 +63,21 @@ export interface ClipCandidate {
   created_at: string;
 }
 
+export interface ClipRender {
+  id: string;
+  candidate_id: string;
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+  preferences: { width: number; height: number; aspect_ratio: string };
+  file_size_bytes: number | null;
+  duration_seconds: number | null;
+  error_message: string | null;
+  progress: number;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  download_url: string | null;
+}
+
 export interface Dashboard {
   project_count: number;
   generated_clip_count: number;
@@ -121,6 +136,11 @@ export const api = {
   listClipCandidates: (jobId: string) => request<ClipCandidate[]>(`/jobs/${jobId}/clips`),
   reviewClipCandidate: (id: string, review_status: "KEEP" | "DISCARD") =>
     request<ClipCandidate>(`/clips/${id}`, { method: "PATCH", body: JSON.stringify({ review_status }) }),
+  createClipRender: (id: string, width: number, height: number, aspect_ratio: string) =>
+    request<ClipRender>(`/clips/${id}/renders`, { method: "POST", body: JSON.stringify({ width, height, aspect_ratio }) }),
+  listClipRenders: (id: string) => request<ClipRender[]>(`/clips/${id}/renders`),
+  cancelClipRender: (id: string) => request<ClipRender>(`/renders/${id}/cancel`, { method: "POST" }),
+  renderDownloadUrl: (path: string) => `${API_BASE_URL}${path}`,
   listSources: (projectId: string) => request<SourceVideo[]>(`/sources?project_id=${projectId}`),
   initializeUpload: (projectId: string, file: File) =>
     request<SourceVideo>("/sources/uploads", {

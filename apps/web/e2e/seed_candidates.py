@@ -45,7 +45,7 @@ def main() -> None:
             source_type=SourceType.UPLOAD,
             status=SourceStatus.READY,
             original_filename="synthetic-e2e.mp4",
-            stored_path=None,
+            stored_path="sources/synthetic-e2e.mp4",
             duration_seconds=120,
             file_size=0,
             bytes_received=0,

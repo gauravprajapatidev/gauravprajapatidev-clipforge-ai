@@ -1,10 +1,11 @@
 import asyncio
 import math
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 from clipforge.contracts import RenderPreferences
-from clipforge.media.tools import MediaToolchain, MediaToolError
+from clipforge.media.tools import MediaOperationCancelled, MediaToolchain, MediaToolError
 
 
 class FFmpegVideoRenderer:
@@ -26,10 +27,14 @@ class FFmpegVideoRenderer:
         if self.preferences.width <= 0 or self.preferences.height <= 0:
             raise ValueError("Render dimensions must be positive")
 
-    async def render_vertical(self, source: Path, start: float, end: float, output: Path) -> Path:
-        return await asyncio.to_thread(self._render_vertical, source, start, end, output)
+    async def render_vertical(
+        self, source: Path, start: float, end: float, output: Path, cancelled: Event | None = None
+    ) -> Path:
+        return await asyncio.to_thread(self._render_vertical, source, start, end, output, cancelled)
 
-    def _render_vertical(self, source: Path, start: float, end: float, output: Path) -> Path:
+    def _render_vertical(
+        self, source: Path, start: float, end: float, output: Path, cancelled: Event | None = None
+    ) -> Path:
         source, output = Path(source), Path(output)
         if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start:
             raise ValueError("Render range must have finite timestamps with 0 <= start < end")
@@ -39,6 +44,8 @@ class FFmpegVideoRenderer:
             raise MediaToolError("Source media does not exist")
         if source.resolve() == output.resolve():
             raise MediaToolError("Render output path must differ from the source media path")
+        if cancelled and cancelled.is_set():
+            raise MediaOperationCancelled("FFmpeg vertical render cancelled")
 
         source_info = self.toolchain.probe(source)
         if end > source_info.duration_seconds:
@@ -84,7 +91,9 @@ class FFmpegVideoRenderer:
             str(temporary),
         ]
         try:
-            self.toolchain._run(command, "FFmpeg vertical render")
+            self.toolchain._run(command, "FFmpeg vertical render", cancelled=cancelled)
+            if cancelled and cancelled.is_set():
+                raise MediaOperationCancelled("FFmpeg vertical render cancelled")
             rendered_info = self.toolchain.probe(temporary)
             if (rendered_info.width, rendered_info.height) != (width, height):
                 raise MediaToolError("FFmpeg output dimensions do not match render preferences")

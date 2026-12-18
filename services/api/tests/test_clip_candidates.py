@@ -5,6 +5,7 @@ from app.database import Base, get_session
 from app.main import app
 from app.models import (
     ClipCandidate,
+    ClipRender,
     JobStatus,
     ProcessingJob,
     Project,
@@ -248,3 +249,82 @@ def test_upsert_is_idempotent_and_keeps_historical_review() -> None:
         assert len(list(session.scalars(select(ClipCandidate)))) == 1
         assert session.scalar(select(ClipCandidate)).review_status == "KEEP"
     engine.dispose()
+
+
+def test_render_selection_persists_preferences_and_marks_candidate_kept(
+    client_and_sessions,
+) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+
+    response = client.post(
+        f"/api/v1/clips/{candidate_id}/renders",
+        json={"width": 1080, "height": 1080, "aspect_ratio": "1:1"},
+    )
+
+    assert response.status_code == 202
+    payload = response.json()
+    assert payload["status"] == "PENDING"
+    assert payload["preferences"]["aspect_ratio"] == "1:1"
+    with sessions() as session:
+        assert session.get(ClipCandidate, candidate_id).review_status == "KEEP"
+        render = session.get(ClipRender, payload["id"])
+        assert render.preferences_json
+
+    assert client.get(f"/api/v1/clips/{candidate_id}/renders").json()[0]["id"] == payload["id"]
+
+
+def test_render_selection_rejects_discarded_candidate(client_and_sessions) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+    with sessions.begin() as session:
+        session.get(ClipCandidate, candidate_id).review_status = "DISCARD"
+
+    response = client.post(f"/api/v1/clips/{candidate_id}/renders", json={})
+
+    assert response.status_code == 409
+
+
+def test_render_selection_rejects_mismatched_aspect_ratio(client_and_sessions) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+
+    response = client.post(
+        f"/api/v1/clips/{candidate_id}/renders",
+        json={"width": 1080, "height": 1920, "aspect_ratio": "1:1"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_render_can_be_cancelled_while_queued(client_and_sessions) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+    render = client.post(f"/api/v1/clips/{candidate_id}/renders", json={}).json()
+
+    response = client.post(f"/api/v1/renders/{render['id']}/cancel")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "CANCELLED"
+
+
+def test_render_download_rejects_output_outside_storage(client_and_sessions, tmp_path) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+    outside = tmp_path / "private.mp4"
+    outside.write_bytes(b"private")
+    with sessions.begin() as session:
+        render = ClipRender(
+            candidate_id=candidate_id,
+            status="COMPLETED",
+            preferences_json="{}",
+            output_path=str(outside),
+            progress=100,
+        )
+        session.add(render)
+        session.flush()
+        render_id = render.id
+
+    response = client.get(f"/api/v1/renders/{render_id}/download")
+
+    assert response.status_code == 404

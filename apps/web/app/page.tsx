@@ -3,7 +3,7 @@
 import { Activity, Check, Clapperboard, Download, FolderKanban, LoaderCircle, Plus, RefreshCw, Trash2, Upload, Video, X } from "lucide-react";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, api, ClipCandidate, Dashboard, ProcessingJob, Project, SourceVideo } from "@/lib/api";
+import { ApiError, api, ClipCandidate, ClipRender, Dashboard, ProcessingJob, Project, SourceVideo } from "@/lib/api";
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
@@ -17,6 +17,10 @@ function formatTimestamp(seconds: number) {
   return hours > 0
     ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
     : `${minutes}:${String(remainder).padStart(2, "0")}`;
+}
+
+function gcd(left: number, right: number): number {
+  return right === 0 ? left : gcd(right, left % right);
 }
 
 function messageFor(error: unknown) {
@@ -45,6 +49,8 @@ export default function Home() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [jobs, setJobs] = useState<ProcessingJob[]>([]);
   const [candidatesByJob, setCandidatesByJob] = useState<Record<string, ClipCandidate[]>>({});
+  const [rendersByCandidate, setRendersByCandidate] = useState<Record<string, ClipRender[]>>({});
+  const [renderSize, setRenderSize] = useState("1080x1920");
   const [candidateFilter, setCandidateFilter] = useState<"ALL" | ClipCandidate["review_status"]>("ALL");
   const [candidateSort, setCandidateSort] = useState<"score" | "start_seconds" | "duration_seconds">("score");
   const [sources, setSources] = useState<SourceVideo[]>([]);
@@ -72,6 +78,30 @@ export default function Home() {
       .catch((cause: unknown) => { if (active) setError(messageFor(cause)); });
     return () => { active = false; };
   }, [jobs]);
+
+  useEffect(() => {
+    const candidates = Object.values(candidatesByJob).flat();
+    if (!candidates.length) return;
+    let active = true;
+    Promise.all(candidates.map(async (candidate) => [candidate.id, await api.listClipRenders(candidate.id)] as const))
+      .then((entries) => {
+        if (active) setRendersByCandidate(Object.fromEntries(entries));
+      })
+      .catch((cause: unknown) => { if (active) setError(messageFor(cause)); });
+    return () => { active = false; };
+  }, [candidatesByJob]);
+
+  useEffect(() => {
+    const pending = Object.values(rendersByCandidate).flat().some((render) => render.status === "PENDING" || render.status === "RUNNING");
+    if (!pending) return;
+    const timer = window.setInterval(() => {
+      const candidateIds = Object.keys(rendersByCandidate);
+      Promise.all(candidateIds.map(async (id) => [id, await api.listClipRenders(id)] as const))
+        .then((entries) => setRendersByCandidate(Object.fromEntries(entries)))
+        .catch((cause: unknown) => setError(messageFor(cause)));
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [rendersByCandidate]);
 
   const refresh = useCallback(async () => {
     try {
@@ -321,6 +351,33 @@ export default function Home() {
     }
   }
 
+  async function renderCandidate(candidate: ClipCandidate) {
+    const [width, height] = renderSize.split("x").map(Number);
+    try {
+      const render = await api.createClipRender(candidate.id, width, height, `${width / gcd(width, height)}:${height / gcd(width, height)}`);
+      setRendersByCandidate((current) => ({ ...current, [candidate.id]: [...(current[candidate.id] ?? []), render] }));
+      setNotice("Render queued. It will appear here when ready.");
+      setCandidatesByJob((current) => ({
+        ...current,
+        [candidate.job_id]: (current[candidate.job_id] ?? []).map((item) => item.id === candidate.id ? { ...item, review_status: "KEEP" } : item)
+      }));
+    } catch (cause) {
+      setError(messageFor(cause));
+    }
+  }
+
+  async function cancelRender(render: ClipRender) {
+    try {
+      const updated = await api.cancelClipRender(render.id);
+      setRendersByCandidate((current) => ({
+        ...current,
+        [render.candidate_id]: (current[render.candidate_id] ?? []).map((item) => item.id === updated.id ? updated : item)
+      }));
+    } catch (cause) {
+      setError(messageFor(cause));
+    }
+  }
+
   return (
     <main className="min-h-screen px-4 py-5 sm:px-8 sm:py-8 lg:px-12">
       <div className="mx-auto max-w-7xl">
@@ -500,6 +557,11 @@ export default function Home() {
           <div className="panel-heading">
             <div><p className="section-kicker">ACTIVITY</p><h2 id="jobs-title" className="mt-1 text-lg font-semibold">Processing history</h2></div>
             <div className="flex flex-wrap items-center gap-3">
+              <label className="field-label text-xs">Render format
+                <select className="field-input mt-1 py-1" value={renderSize} onChange={(event) => setRenderSize(event.target.value)}>
+                  <option value="1080x1920">Vertical 9:16</option><option value="1080x1080">Square 1:1</option><option value="1920x1080">Landscape 16:9</option>
+                </select>
+              </label>
               <label className="field-label text-xs">Candidate status
                 <select className="field-input mt-1 py-1" value={candidateFilter} onChange={(event) => setCandidateFilter(event.target.value as typeof candidateFilter)}>
                   <option value="ALL">All</option><option value="PENDING">Pending review</option><option value="KEEP">Kept</option><option value="DISCARD">Discarded</option>
@@ -556,7 +618,18 @@ export default function Home() {
                                 <span className="text-slate-500">{candidate.review_status.toLowerCase()}</span>
                                 <button disabled={candidate.review_status !== "PENDING"} className="ml-auto text-emerald-300 underline underline-offset-4 disabled:opacity-50" onClick={() => void reviewCandidate(candidate, "KEEP")}>Keep</button>
                                 <button disabled={candidate.review_status !== "PENDING"} className="text-rose-300 underline underline-offset-4 disabled:opacity-50" onClick={() => void reviewCandidate(candidate, "DISCARD")}>Discard</button>
+                                <button className="text-lime-200 underline underline-offset-4" onClick={() => void renderCandidate(candidate)}>Render clip</button>
                               </div>
+                              {(rendersByCandidate[candidate.id] ?? []).map((render) => (
+                                <div key={render.id} className="mt-3 border-t border-white/[0.07] pt-2 text-xs">
+                                  <div className="flex items-center gap-3"><span className="text-slate-400">Render · {render.status.toLowerCase()} {render.status === "RUNNING" ? `${render.progress}%` : ""}</span>
+                                    {render.status === "COMPLETED" && render.download_url && <a className="ml-auto text-lime-200 underline" href={api.renderDownloadUrl(render.download_url)}>Download MP4</a>}
+                                    {(render.status === "PENDING" || render.status === "RUNNING") && <button className="ml-auto text-rose-300 underline" onClick={() => void cancelRender(render)}>Cancel</button>}
+                                  </div>
+                                  {render.status === "COMPLETED" && render.download_url && <video className="mt-2 max-h-80 w-full bg-black" controls preload="metadata" src={api.renderDownloadUrl(render.download_url)} />}
+                                  {render.error_message && <p className="mt-1 text-rose-300">{render.error_message}</p>}
+                                </div>
+                              ))}
                             </li>
                           ))}
                         </ul>

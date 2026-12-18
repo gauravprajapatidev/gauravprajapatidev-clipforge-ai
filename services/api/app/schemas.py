@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models import ClipCandidate, JobStatus, SourceStatus, SourceType
+from app.models import ClipCandidate, ClipRender, JobStatus, SourceStatus, SourceType
 
 
 class ProjectCreate(BaseModel):
@@ -156,6 +156,56 @@ class ClipCandidateRead(BaseModel):
 
 class ClipCandidateReview(BaseModel):
     review_status: Literal["KEEP", "DISCARD"]
+
+
+class RenderPreferencesInput(BaseModel):
+    width: int = Field(default=1080, ge=2, le=3840, multiple_of=2)
+    height: int = Field(default=1920, ge=2, le=3840, multiple_of=2)
+    aspect_ratio: str = Field(default="9:16", pattern=r"^\d{1,2}:\d{1,2}$")
+    container: Literal["mp4"] = "mp4"
+    video_codec: Literal["h264"] = "h264"
+    audio_codec: Literal["aac"] = "aac"
+
+    @model_validator(mode="after")
+    def validate_aspect_ratio(self) -> "RenderPreferencesInput":
+        numerator, denominator = (int(value) for value in self.aspect_ratio.split(":"))
+        if denominator <= 0 or self.width * denominator != self.height * numerator:
+            raise ValueError("aspect_ratio must match the selected render dimensions")
+        return self
+
+
+class ClipRenderRead(BaseModel):
+    id: str
+    candidate_id: str
+    status: Literal["PENDING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"]
+    preferences: dict[str, object]
+    file_size_bytes: int | None
+    duration_seconds: float | None
+    error_message: str | None
+    progress: int
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    download_url: str | None
+
+    @classmethod
+    def from_model(cls, render: ClipRender) -> "ClipRenderRead":
+        return cls(
+            id=render.id,
+            candidate_id=render.candidate_id,
+            status=render.status,
+            preferences=json.loads(render.preferences_json),
+            file_size_bytes=render.file_size_bytes,
+            duration_seconds=render.duration_seconds,
+            error_message=render.error_message,
+            progress=render.progress,
+            created_at=render.created_at,
+            started_at=render.started_at,
+            completed_at=render.completed_at,
+            download_url=f"/api/v1/renders/{render.id}/download"
+            if render.status == "COMPLETED" and render.output_path
+            else None,
+        )
 
 
 class DashboardRead(BaseModel):

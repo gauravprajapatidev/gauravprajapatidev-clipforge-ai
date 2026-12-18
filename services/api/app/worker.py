@@ -1,4 +1,4 @@
-"""Persistent local worker for the Phase 3 analysis and transcription stages."""
+"""Persistent local worker for discovery jobs and candidate render requests."""
 
 import asyncio
 import json
@@ -10,11 +10,12 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from clipforge.contracts import JobStage, PipelineContext
+from clipforge.contracts import JobStage, PipelineContext, RenderPreferences
 from clipforge.discovery.transcript import ClipsAIFinder, validate_transcript
-from clipforge.media.tools import MediaToolchain
+from clipforge.media.tools import MediaOperationCancelled, MediaToolchain
 from clipforge.orchestration.pipeline import ClipPipeline, StageResult
 from clipforge.ranking.scoring import SCORING_VERSION, rank_candidates
+from clipforge.rendering.ffmpeg import FFmpegVideoRenderer
 from clipforge.transcription.whisperx import WhisperXTranscriber
 from sqlalchemy import select, update
 
@@ -22,6 +23,8 @@ from app import models  # noqa: F401
 from app.core.config import settings
 from app.database import SessionLocal
 from app.models import (
+    ClipCandidate,
+    ClipRender,
     JobStatus,
     ProcessingJob,
     SourceStatus,
@@ -98,10 +101,111 @@ def recover_interrupted_jobs() -> int:
                 "Worker stopped before this stage completed; create a new job to retry."
             )
             job.completed_at = job.updated_at = now
+        renders = list(session.scalars(select(ClipRender).where(ClipRender.status == "RUNNING")))
+        for render in renders:
+            render.status = "FAILED"
+            render.error_message = (
+                "Worker stopped before rendering completed; submit a new render to retry."
+            )
+            render.completed_at = now
+            render_root = Path(settings.storage_dir) / "renders"
+            (render_root / f"{render.id}.mp4").unlink(missing_ok=True)
+            for partial in render_root.glob(f".{render.id}.*.partial.mp4"):
+                partial.unlink(missing_ok=True)
         return len(interrupted)
 
 
+def process_render_one() -> bool:
+    now = datetime.now(UTC)
+    with SessionLocal.begin() as session:
+        render = session.scalar(
+            select(ClipRender)
+            .where(ClipRender.status == "PENDING")
+            .order_by(ClipRender.created_at)
+            .limit(1)
+        )
+        if render is None:
+            return False
+        claimed = session.execute(
+            update(ClipRender)
+            .where(ClipRender.id == render.id, ClipRender.status == "PENDING")
+            .values(status="RUNNING", progress=5, started_at=now)
+        )
+        if claimed.rowcount != 1:
+            return True
+        render_id, candidate_id = render.id, render.candidate_id
+
+    with SessionLocal() as session:
+        candidate = session.get(ClipCandidate, candidate_id)
+        source = session.get(SourceVideo, candidate.source_id) if candidate else None
+        if candidate is None or source is None or not source.stored_path:
+            error = "Render candidate or source is no longer available"
+            candidate_start = candidate_end = None
+            source_file = None
+            preferences = RenderPreferences()
+        else:
+            error = None
+            candidate_start, candidate_end = candidate.start_seconds, candidate.end_seconds
+            source_file = source_path(source.stored_path)
+            render = session.get(ClipRender, render_id)
+            preferences = RenderPreferences.model_validate_json(render.preferences_json)
+
+    output = Path(settings.storage_dir) / "renders" / f"{render_id}.mp4"
+    cancelled, stop_watch = threading.Event(), threading.Event()
+
+    def watch_render() -> None:
+        while not stop_watch.wait(0.25):
+            with SessionLocal() as session:
+                current = session.get(ClipRender, render_id)
+                if current is None or current.status == "CANCELLED":
+                    cancelled.set()
+                    return
+
+    watcher = threading.Thread(target=watch_render, daemon=True)
+    watcher.start()
+    try:
+        if error:
+            raise ValueError(error)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        renderer = FFmpegVideoRenderer(
+            MediaToolchain(settings.ffmpeg_path, settings.ffprobe_path), preferences
+        )
+        asyncio.run(
+            renderer.render_vertical(source_file, candidate_start, candidate_end, output, cancelled)
+        )
+        with SessionLocal.begin() as session:
+            current = session.get(ClipRender, render_id)
+            if current and current.status == "RUNNING":
+                current.status = "COMPLETED"
+                current.progress = 100
+                current.output_path = str(output.resolve())
+                current.file_size_bytes = output.stat().st_size
+                current.duration_seconds = candidate_end - candidate_start
+                current.completed_at = datetime.now(UTC)
+            else:
+                output.unlink(missing_ok=True)
+        return True
+    except MediaOperationCancelled:
+        output.unlink(missing_ok=True)
+        return True
+    except Exception as error:
+        output.unlink(missing_ok=True)
+        with SessionLocal.begin() as session:
+            current = session.get(ClipRender, render_id)
+            if current and current.status == "RUNNING":
+                current.status = "FAILED"
+                current.error_message = str(error)[:1000]
+                current.completed_at = datetime.now(UTC)
+        logger.exception("Clip render %s failed", render_id)
+        return True
+    finally:
+        stop_watch.set()
+        watcher.join(timeout=1)
+
+
 def process_one() -> bool:
+    if process_render_one():
+        return True
     with SessionLocal.begin() as session:
         job = session.scalar(
             select(ProcessingJob)

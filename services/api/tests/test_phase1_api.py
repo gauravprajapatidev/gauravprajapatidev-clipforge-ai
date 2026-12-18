@@ -89,7 +89,7 @@ def test_dashboard_and_capabilities_are_explicit(client: TestClient) -> None:
     assert dashboard.json()["processing_available"] is False
     capabilities = client.get("/api/v1/capabilities").json()
     assert capabilities["persistent_jobs"] is True
-    assert capabilities["rendering"] is False
+    assert capabilities["rendering"] is True
 
 
 def test_api_restart_keeps_projects_and_jobs() -> None:
