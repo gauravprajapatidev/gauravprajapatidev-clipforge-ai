@@ -8,9 +8,11 @@ from uuid import NAMESPACE_URL, uuid5
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "services" / "api"))
 
+from app.core.config import settings
 from app.database import SessionLocal
 from app.models import (
     ClipCandidate,
+    ClipRender,
     JobStatus,
     ProcessingJob,
     Project,
@@ -81,26 +83,59 @@ def main() -> None:
             "ending": 0.9,
         }
         explanations = {name: f"Synthetic E2E explanation for {name}." for name in signals}
+        candidates = []
         for index, (start, end, transcript, score) in enumerate(examples):
-            session.add(
-                ClipCandidate(
-                    id=stable_id(f"candidate-{index}"),
-                    job_id=job.id,
-                    source_id=source.id,
-                    start_seconds=start,
-                    end_seconds=end,
-                    original_start_seconds=start,
-                    original_end_seconds=end,
-                    transcript=transcript,
-                    discovery_source="synthetic-e2e",
-                    score=score,
-                    score_signals_json=json.dumps(signals),
-                    score_explanations_json=json.dumps(explanations),
-                    score_version="transcript-heuristics-v2",
-                    diagnostics_json="[]",
-                    fingerprint=stable_id(f"fingerprint-{index}"),
-                )
+            candidate = ClipCandidate(
+                id=stable_id(f"candidate-{index}"),
+                job_id=job.id,
+                source_id=source.id,
+                start_seconds=start,
+                end_seconds=end,
+                original_start_seconds=start,
+                original_end_seconds=end,
+                transcript=transcript,
+                discovery_source="synthetic-e2e",
+                score=score,
+                score_signals_json=json.dumps(signals),
+                score_explanations_json=json.dumps(explanations),
+                score_version="transcript-heuristics-v2",
+                diagnostics_json="[]",
+                fingerprint=stable_id(f"fingerprint-{index}"),
             )
+            candidates.append(candidate)
+            session.add(candidate)
+        session.flush()
+        session.add(
+            ClipRender(
+                id=stable_id("failed-render"),
+                candidate_id=candidates[0].id,
+                status="FAILED",
+                preferences_json=json.dumps(
+                    {"width": 1080, "height": 1920, "aspect_ratio": "9:16"}
+                ),
+                progress=5,
+                error_message="Synthetic E2E render failure",
+            )
+        )
+        completed_render_id = stable_id("completed-render")
+        render_output = Path(settings.storage_dir) / "renders" / f"{completed_render_id}.mp4"
+        render_output.parent.mkdir(parents=True, exist_ok=True)
+        render_output.write_bytes(b"synthetic e2e mp4")
+        session.add(
+            ClipRender(
+                id=completed_render_id,
+                candidate_id=candidates[1].id,
+                status="COMPLETED",
+                preferences_json=json.dumps(
+                    {"width": 1080, "height": 1920, "aspect_ratio": "9:16"}
+                ),
+                output_path=str(render_output),
+                file_size_bytes=render_output.stat().st_size,
+                duration_seconds=20,
+                progress=100,
+                completed_at=now,
+            )
+        )
 
         empty_project = Project(id=stable_id("empty-project"), name="Phase 4 Empty seed")
         session.add(empty_project)

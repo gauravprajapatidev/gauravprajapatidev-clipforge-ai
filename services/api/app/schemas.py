@@ -208,6 +208,39 @@ class ClipRenderRead(BaseModel):
         )
 
 
+class ClipLibraryItem(BaseModel):
+    id: str
+    project_id: str
+    project_name: str
+    candidate_id: str
+    transcript: str
+    start_seconds: float
+    end_seconds: float
+    duration_seconds: float
+    width: int
+    height: int
+    completed_at: datetime
+    file_size_bytes: int
+    download_url: str
+
+
+class ClipLibraryPage(BaseModel):
+    items: list[ClipLibraryItem]
+    total_count: int
+    limit: int
+    offset: int
+
+
+class ClipArchiveRequest(BaseModel):
+    render_ids: list[UUID] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def require_unique_render_ids(self) -> "ClipArchiveRequest":
+        if len(set(self.render_ids)) != len(self.render_ids):
+            raise ValueError("render_ids must be unique")
+        return self
+
+
 class DashboardRead(BaseModel):
     project_count: int
     generated_clip_count: int

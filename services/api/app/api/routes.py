@@ -1,7 +1,10 @@
+import json
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
+from zipfile import ZIP_STORED, ZipFile
 
 from clipforge.acquisition.url_safety import UnsafeSourceUrl, validate_source_url
 from fastapi import (
@@ -32,8 +35,11 @@ from app.models import (
     Transcript,
 )
 from app.schemas import (
+    ClipArchiveRequest,
     ClipCandidateRead,
     ClipCandidateReview,
+    ClipLibraryItem,
+    ClipLibraryPage,
     ClipRenderRead,
     DashboardRead,
     JobCreate,
@@ -491,6 +497,59 @@ def list_clip_renders(candidate_id: UUID, session: Database) -> list[ClipRenderR
     return [ClipRenderRead.from_model(item) for item in renders]
 
 
+@router.get("/renders/library", response_model=ClipLibraryPage)
+def list_clip_library(
+    session: Database,
+    project_id: UUID | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+) -> ClipLibraryPage:
+    statement = (
+        select(ClipRender, ClipCandidate, ProcessingJob, Project)
+        .join(ClipCandidate, ClipRender.candidate_id == ClipCandidate.id)
+        .join(ProcessingJob, ClipCandidate.job_id == ProcessingJob.id)
+        .join(Project, ProcessingJob.project_id == Project.id)
+        .where(ClipRender.status == "COMPLETED", ClipRender.output_path.is_not(None))
+    )
+    if project_id is not None:
+        statement = statement.where(Project.id == str(project_id))
+    records = session.execute(
+        statement.order_by(
+            ClipRender.completed_at.desc(), ClipRender.created_at.desc(), ClipRender.id.desc()
+        )
+    ).all()
+
+    available: list[ClipLibraryItem] = []
+    for render, candidate, _job, project in records:
+        output = _render_output_file(render)
+        if output is None or render.file_size_bytes is None or render.duration_seconds is None:
+            continue
+        preferences = json.loads(render.preferences_json)
+        available.append(
+            ClipLibraryItem(
+                id=render.id,
+                project_id=project.id,
+                project_name=project.name,
+                candidate_id=candidate.id,
+                transcript=candidate.transcript,
+                start_seconds=candidate.start_seconds,
+                end_seconds=candidate.end_seconds,
+                duration_seconds=render.duration_seconds,
+                width=int(preferences.get("width", 0)),
+                height=int(preferences.get("height", 0)),
+                completed_at=render.completed_at or render.created_at,
+                file_size_bytes=render.file_size_bytes,
+                download_url=f"/api/v1/renders/{render.id}/download",
+            )
+        )
+    return ClipLibraryPage(
+        items=available[offset : offset + limit],
+        total_count=len(available),
+        limit=limit,
+        offset=offset,
+    )
+
+
 @router.post("/renders/{render_id}/cancel", response_model=ClipRenderRead)
 def cancel_clip_render(render_id: UUID, session: Database) -> ClipRenderRead:
     render = session.get(ClipRender, str(render_id))
@@ -506,14 +565,143 @@ def cancel_clip_render(render_id: UUID, session: Database) -> ClipRenderRead:
     return ClipRenderRead.from_model(render)
 
 
+@router.post(
+    "/renders/{render_id}/retry",
+    response_model=ClipRenderRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def retry_clip_render(render_id: UUID, session: Database) -> ClipRenderRead:
+    render = session.get(ClipRender, str(render_id))
+    if render is None:
+        raise HTTPException(status_code=404, detail="Render not found")
+    if render.status not in {"FAILED", "CANCELLED"}:
+        raise HTTPException(
+            status_code=409, detail="Only failed or cancelled renders can be retried"
+        )
+    try:
+        preferences = RenderPreferencesInput.model_validate_json(render.preferences_json)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=409, detail="Render preferences cannot be retried"
+        ) from error
+    retry = ClipRender(
+        candidate_id=render.candidate_id,
+        status="PENDING",
+        preferences_json=preferences.model_dump_json(),
+        progress=0,
+    )
+    session.add(retry)
+    session.commit()
+    session.refresh(retry)
+    return ClipRenderRead.from_model(retry)
+
+
+def _render_output_file(render: ClipRender) -> Path | None:
+    if render.status != "COMPLETED" or not render.output_path:
+        return None
+    root = (Path(settings.storage_dir) / "renders").resolve()
+    try:
+        output = Path(render.output_path).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not output.is_relative_to(root) or not output.is_file():
+        return None
+    return output
+
+
+def _remove_archive_file(path: Path) -> None:
+    path.unlink(missing_ok=True)
+
+
+@router.post("/renders/archive")
+def download_clip_archive(
+    payload: ClipArchiveRequest,
+    background_tasks: BackgroundTasks,
+    session: Database,
+) -> FileResponse:
+    records = session.execute(
+        select(ClipRender, ClipCandidate, ProcessingJob, Project)
+        .join(ClipCandidate, ClipRender.candidate_id == ClipCandidate.id)
+        .join(ProcessingJob, ClipCandidate.job_id == ProcessingJob.id)
+        .join(Project, ProcessingJob.project_id == Project.id)
+        .where(ClipRender.id.in_([str(render_id) for render_id in payload.render_ids]))
+    ).all()
+    by_id = {
+        render.id: (render, candidate, project) for render, candidate, _job, project in records
+    }
+    if len(by_id) != len(payload.render_ids):
+        raise HTTPException(status_code=404, detail="One or more renders were not found")
+
+    selected: list[tuple[ClipRender, ClipCandidate, Project, Path]] = []
+    for render_id in payload.render_ids:
+        render, candidate, project = by_id[str(render_id)]
+        if render.status != "COMPLETED":
+            raise HTTPException(status_code=409, detail="Only completed renders can be exported")
+        output = _render_output_file(render)
+        if output is None or render.file_size_bytes is None or render.duration_seconds is None:
+            raise HTTPException(
+                status_code=409, detail="One or more render outputs are unavailable"
+            )
+        selected.append((render, candidate, project, output))
+
+    archive_root = Path(settings.storage_dir) / "archives"
+    archive_root.mkdir(parents=True, exist_ok=True)
+    temporary = tempfile.NamedTemporaryFile(
+        prefix="clipforge-", suffix=".zip", dir=archive_root, delete=False
+    )
+    archive_path = Path(temporary.name)
+    temporary.close()
+    manifest_clips: list[dict[str, object]] = []
+    try:
+        with ZipFile(archive_path, "w", compression=ZIP_STORED) as archive:
+            for render, candidate, project, output in selected:
+                archive.write(output, arcname=f"clips/{render.id}.mp4")
+                preferences = json.loads(render.preferences_json)
+                manifest_clips.append(
+                    {
+                        "render_id": render.id,
+                        "project": {"id": project.id, "name": project.name},
+                        "candidate": {
+                            "id": candidate.id,
+                            "transcript": candidate.transcript,
+                            "start_seconds": candidate.start_seconds,
+                            "end_seconds": candidate.end_seconds,
+                        },
+                        "output": {
+                            "width": int(preferences.get("width", 0)),
+                            "height": int(preferences.get("height", 0)),
+                            "duration_seconds": render.duration_seconds,
+                            "file_size_bytes": render.file_size_bytes,
+                            "completed_at": (render.completed_at or render.created_at).isoformat(),
+                        },
+                    }
+                )
+            archive.writestr(
+                "manifest.json",
+                json.dumps({"clips": manifest_clips}, ensure_ascii=False, indent=2),
+            )
+    except Exception as error:
+        _remove_archive_file(archive_path)
+        if isinstance(error, OSError):
+            raise HTTPException(
+                status_code=409, detail="A render output became unavailable"
+            ) from error
+        raise
+
+    background_tasks.add_task(_remove_archive_file, archive_path)
+    return FileResponse(
+        archive_path,
+        media_type="application/zip",
+        filename="clipforge-clips.zip",
+        background=background_tasks,
+    )
+
+
 @router.get("/renders/{render_id}/download")
 def download_clip_render(render_id: UUID, session: Database) -> FileResponse:
     render = session.get(ClipRender, str(render_id))
-    if render is None or render.status != "COMPLETED" or not render.output_path:
-        raise HTTPException(status_code=404, detail="Rendered clip not found")
-    root = (Path(settings.storage_dir) / "renders").resolve()
-    output = Path(render.output_path).resolve()
-    if not output.is_relative_to(root) or not output.is_file():
+    output = _render_output_file(render) if render else None
+    if output is None:
         raise HTTPException(status_code=404, detail="Rendered clip not found")
     return FileResponse(output, media_type="video/mp4", filename=f"clip-{render.id}.mp4")
 

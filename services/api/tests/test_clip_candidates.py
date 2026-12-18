@@ -1,4 +1,8 @@
 import json
+from datetime import UTC, datetime, timedelta
+from io import BytesIO
+from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 from app.database import Base, get_session
@@ -308,6 +312,82 @@ def test_render_can_be_cancelled_while_queued(client_and_sessions) -> None:
     assert response.json()["status"] == "CANCELLED"
 
 
+@pytest.mark.parametrize("status", ["FAILED", "CANCELLED"])
+def test_failed_or_cancelled_render_retry_creates_new_attempt_without_mutating_history(
+    client_and_sessions, status
+) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+    preferences = {
+        "width": 1080,
+        "height": 1080,
+        "aspect_ratio": "1:1",
+        "container": "mp4",
+        "video_codec": "h264",
+        "audio_codec": "aac",
+    }
+    with sessions.begin() as session:
+        original = ClipRender(
+            candidate_id=candidate_id,
+            status=status,
+            preferences_json=json.dumps(preferences),
+            progress=100 if status == "FAILED" else 0,
+            error_message="synthetic failure" if status == "FAILED" else None,
+            output_path=None,
+        )
+        session.add(original)
+        session.flush()
+        original_id = original.id
+        original_error = original.error_message
+        original_progress = original.progress
+        original_created_at = original.created_at
+
+    response = client.post(f"/api/v1/renders/{original_id}/retry")
+
+    assert response.status_code == 202
+    retry = response.json()
+    assert retry["id"] != original_id
+    assert retry["candidate_id"] == candidate_id
+    assert retry["status"] == "PENDING"
+    assert retry["progress"] == 0
+    assert retry["preferences"] == preferences
+    with sessions() as session:
+        original = session.get(ClipRender, original_id)
+        assert original.status == status
+        assert original.error_message == original_error
+        assert original.progress == original_progress
+        assert original.created_at == original_created_at
+        attempts = list(
+            session.scalars(select(ClipRender).where(ClipRender.candidate_id == candidate_id))
+        )
+        assert {attempt.id for attempt in attempts} == {original_id, retry["id"]}
+
+
+@pytest.mark.parametrize("status", ["PENDING", "RUNNING", "COMPLETED"])
+def test_active_or_completed_render_cannot_be_retried(client_and_sessions, status) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+    with sessions.begin() as session:
+        render = ClipRender(candidate_id=candidate_id, status=status, preferences_json="{}")
+        session.add(render)
+        session.flush()
+        render_id = render.id
+
+    response = client.post(f"/api/v1/renders/{render_id}/retry")
+
+    assert response.status_code == 409
+    with sessions() as session:
+        assert len(list(session.scalars(select(ClipRender)))) == 1
+
+
+def test_retry_missing_render_returns_not_found(client_and_sessions) -> None:
+    client, _sessions = client_and_sessions
+
+    response = client.post("/api/v1/renders/00000000-0000-0000-0000-000000000000/retry")
+
+    assert response.status_code == 404
+
+
 def test_render_download_rejects_output_outside_storage(client_and_sessions, tmp_path) -> None:
     client, sessions = client_and_sessions
     _, _, _, candidate_id = add_source_job_candidate(sessions)
@@ -328,3 +408,247 @@ def test_render_download_rejects_output_outside_storage(client_and_sessions, tmp
     response = client.get(f"/api/v1/renders/{render_id}/download")
 
     assert response.status_code == 404
+
+
+def test_clip_library_filters_orders_and_pages_available_completed_outputs(
+    client_and_sessions, tmp_path, monkeypatch
+) -> None:
+    client, sessions = client_and_sessions
+    first_project, _, _, first_candidate = add_source_job_candidate(sessions)
+    second_project, _, _, second_candidate = add_source_job_candidate(
+        sessions, project_name="Second library project"
+    )
+    render_root = tmp_path / "renders"
+    render_root.mkdir()
+    monkeypatch.setattr("app.api.routes.settings.storage_dir", tmp_path)
+
+    def add_render(candidate_id, *, completed_at, available=True, status="COMPLETED"):
+        with sessions.begin() as session:
+            render = ClipRender(
+                candidate_id=candidate_id,
+                status=status,
+                preferences_json=json.dumps(
+                    {"width": 1080, "height": 1920, "aspect_ratio": "9:16"}
+                ),
+                progress=100 if status == "COMPLETED" else 0,
+                duration_seconds=20 if status == "COMPLETED" else None,
+                file_size_bytes=1234 if status == "COMPLETED" else None,
+                completed_at=completed_at,
+            )
+            session.add(render)
+            session.flush()
+            render_id = render.id
+            if status == "COMPLETED":
+                output = render_root / f"{render_id}.mp4"
+                render.output_path = str(output)
+                if available:
+                    output.write_bytes(b"synthetic mp4")
+            return render_id
+
+    base_time = datetime(2026, 1, 1, tzinfo=UTC)
+    newest_id = add_render(second_candidate, completed_at=base_time + timedelta(hours=2))
+    older_id = add_render(first_candidate, completed_at=base_time + timedelta(hours=1))
+    add_render(first_candidate, completed_at=base_time, available=False)
+    add_render(first_candidate, completed_at=base_time + timedelta(hours=3), status="FAILED")
+
+    page = client.get("/api/v1/renders/library", params={"limit": 1, "offset": 0})
+
+    assert page.status_code == 200
+    assert page.json()["total_count"] == 2
+    assert page.json()["limit"] == 1
+    assert page.json()["offset"] == 0
+    assert page.json()["items"][0]["id"] == newest_id
+    assert page.json()["items"][0]["project_name"] == "Second library project"
+    assert page.json()["items"][0]["candidate_id"] == second_candidate
+    assert page.json()["items"][0]["width"] == 1080
+    assert page.json()["items"][0]["height"] == 1920
+    assert page.json()["items"][0]["download_url"] == f"/api/v1/renders/{newest_id}/download"
+
+    next_page = client.get("/api/v1/renders/library", params={"limit": 1, "offset": 1})
+    assert next_page.json()["items"][0]["id"] == older_id
+
+    filtered = client.get(
+        "/api/v1/renders/library", params={"project_id": first_project, "limit": 10}
+    )
+    assert filtered.status_code == 200
+    assert filtered.json()["total_count"] == 1
+    assert filtered.json()["items"][0]["project_id"] == first_project
+    assert filtered.json()["items"][0]["transcript"] == (
+        "Why does the result change? Because the measured input doubled."
+    )
+    assert client.get("/api/v1/renders/library", params={"limit": 101}).status_code == 422
+
+
+def test_clip_archive_contains_selected_outputs_and_manifest_then_cleans_temporary_file(
+    client_and_sessions, tmp_path, monkeypatch
+) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+    render_root = tmp_path / "renders"
+    render_root.mkdir()
+    monkeypatch.setattr("app.api.routes.settings.storage_dir", tmp_path)
+    output_bytes = [b"first synthetic mp4", b"second synthetic mp4"]
+    render_ids = []
+    with sessions.begin() as session:
+        for contents in output_bytes:
+            render = ClipRender(
+                candidate_id=candidate_id,
+                status="COMPLETED",
+                preferences_json=json.dumps(
+                    {"width": 1080, "height": 1920, "aspect_ratio": "9:16"}
+                ),
+                progress=100,
+                duration_seconds=20,
+                file_size_bytes=len(contents),
+                completed_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+            session.add(render)
+            session.flush()
+            render_ids.append(render.id)
+            (render_root / f"{render.id}.mp4").write_bytes(contents)
+            render.output_path = str(render_root / f"{render.id}.mp4")
+
+    response = client.post("/api/v1/renders/archive", json={"render_ids": render_ids})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    with ZipFile(BytesIO(response.content)) as archive:
+        assert set(archive.namelist()) == {
+            f"clips/{render_ids[0]}.mp4",
+            f"clips/{render_ids[1]}.mp4",
+            "manifest.json",
+        }
+        assert archive.read(f"clips/{render_ids[0]}.mp4") == output_bytes[0]
+        assert archive.read(f"clips/{render_ids[1]}.mp4") == output_bytes[1]
+        manifest_text = archive.read("manifest.json").decode("utf-8")
+        manifest = json.loads(manifest_text)
+    assert [item["render_id"] for item in manifest["clips"]] == render_ids
+    assert manifest["clips"][0]["candidate"]["id"] == candidate_id
+    assert manifest["clips"][0]["output"]["width"] == 1080
+    assert str(tmp_path) not in manifest_text
+    assert all(
+        (render_root / f"{render_id}.mp4").read_bytes() == data
+        for render_id, data in zip(render_ids, output_bytes, strict=True)
+    )
+    assert list((tmp_path / "archives").iterdir()) == []
+
+
+@pytest.mark.parametrize("status", ["PENDING", "RUNNING", "FAILED", "CANCELLED"])
+def test_clip_archive_rejects_ineligible_render_without_partial_archive(
+    client_and_sessions, tmp_path, monkeypatch, status
+) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+    monkeypatch.setattr("app.api.routes.settings.storage_dir", tmp_path)
+    with sessions.begin() as session:
+        render = ClipRender(
+            candidate_id=candidate_id,
+            status=status,
+            preferences_json="{}",
+        )
+        session.add(render)
+        session.flush()
+        render_id = render.id
+
+    response = client.post("/api/v1/renders/archive", json={"render_ids": [render_id]})
+
+    assert response.status_code == 409
+    assert not (tmp_path / "archives").exists()
+
+
+def test_clip_archive_cleans_temporary_file_when_archive_creation_fails(
+    client_and_sessions, tmp_path, monkeypatch
+) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+    render_root = tmp_path / "renders"
+    render_root.mkdir()
+    monkeypatch.setattr("app.api.routes.settings.storage_dir", tmp_path)
+    with sessions.begin() as session:
+        render = ClipRender(
+            candidate_id=candidate_id,
+            status="COMPLETED",
+            preferences_json="{}",
+            progress=100,
+            duration_seconds=20,
+            file_size_bytes=10,
+        )
+        session.add(render)
+        session.flush()
+        render_id = render.id
+        output = render_root / f"{render_id}.mp4"
+        output.write_bytes(b"synthetic")
+        render.output_path = str(output)
+
+    class FailingZipFile:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def write(self, *_args, **_kwargs):
+            raise OSError("synthetic archive write failure")
+
+    monkeypatch.setattr("app.api.routes.ZipFile", FailingZipFile)
+
+    response = client.post("/api/v1/renders/archive", json={"render_ids": [render_id]})
+
+    assert response.status_code == 409
+    assert list((tmp_path / "archives").iterdir()) == []
+    assert output.read_bytes() == b"synthetic"
+
+
+def test_clip_archive_rejects_missing_unavailable_and_duplicate_render_ids(
+    client_and_sessions, tmp_path, monkeypatch
+) -> None:
+    client, sessions = client_and_sessions
+    _, _, _, candidate_id = add_source_job_candidate(sessions)
+    render_root = tmp_path / "renders"
+    render_root.mkdir()
+    monkeypatch.setattr("app.api.routes.settings.storage_dir", tmp_path)
+    with sessions.begin() as session:
+        missing_output = ClipRender(
+            candidate_id=candidate_id,
+            status="COMPLETED",
+            preferences_json="{}",
+            progress=100,
+            duration_seconds=20,
+            file_size_bytes=10,
+            output_path=str(render_root / "missing.mp4"),
+        )
+        session.add(missing_output)
+        session.flush()
+        unavailable_id = missing_output.id
+
+    assert (
+        client.post(
+            "/api/v1/renders/archive",
+            json={"render_ids": [str(uuid4())]},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            "/api/v1/renders/archive",
+            json={"render_ids": [unavailable_id]},
+        ).status_code
+        == 409
+    )
+    assert (
+        client.post(
+            "/api/v1/renders/archive",
+            json={"render_ids": [unavailable_id, unavailable_id]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/api/v1/renders/archive",
+            json={"render_ids": [str(uuid4())] * 51},
+        ).status_code
+        == 422
+    )
