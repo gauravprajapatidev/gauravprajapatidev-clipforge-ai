@@ -49,11 +49,16 @@ export interface ClipCandidate {
   source_id: string;
   start_seconds: number;
   end_seconds: number;
+  original_start_seconds: number | null;
+  original_end_seconds: number | null;
   duration_seconds: number;
   transcript: string;
   discovery_source: string;
   score: number;
   score_signals: Record<string, number>;
+  score_explanations: Record<string, string>;
+  score_version: string;
+  diagnostics: string[];
   review_status: "PENDING" | "KEEP" | "DISCARD";
   created_at: string;
 }

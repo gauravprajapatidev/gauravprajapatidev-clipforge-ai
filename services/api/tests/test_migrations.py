@@ -1,7 +1,10 @@
 import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
+from alembic import command
+from alembic.config import Config
 from app.migrations import upgrade_database
 
 
@@ -18,8 +21,12 @@ def test_migration_creates_schema_and_preserves_legacy_projects() -> None:
             "processing_jobs",
             "source_videos",
             "transcripts",
+            "clip_candidates",
             "alembic_version",
         }.issubset(fresh_tables)
+        assert "validation_warnings_json" in {
+            row[1] for row in fresh.execute("PRAGMA table_info(transcripts)")
+        }
         fresh.close()
 
         database_path = Path(directory) / "legacy.db"
@@ -40,7 +47,7 @@ def test_migration_creates_schema_and_preserves_legacy_projects() -> None:
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-        row = connection.execute(
+        project = connection.execute(
             "SELECT name, status, updated_at FROM projects WHERE id=?",
             ("e591d7bd-b853-4d9a-96cf-85effd501337",),
         ).fetchone()
@@ -49,10 +56,98 @@ def test_migration_creates_schema_and_preserves_legacy_projects() -> None:
             "processing_jobs",
             "source_videos",
             "transcripts",
+            "clip_candidates",
             "alembic_version",
         }.issubset(names)
         assert "media_metadata_json" in {
             row[1] for row in connection.execute("PRAGMA table_info(source_videos)")
         }
-        assert row == ("Existing", "ACTIVE", "2026-12-10 10:00:00")
+        assert project == ("Existing", "ACTIVE", "2026-12-10 10:00:00")
         connection.close()
+
+
+def test_phase3_database_and_phase4_candidate_rows_upgrade_without_loss() -> None:
+    with TemporaryDirectory(prefix=".phase4-migration-", dir=Path.cwd()) as directory:
+        database_path = Path(directory) / "phase4.db"
+        database_url = f"sqlite:///{database_path.as_posix()}"
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+        command.upgrade(config, "0004_clip_candidates")
+
+        project_id, source_id, job_id = str(uuid4()), str(uuid4()), str(uuid4())
+        transcript_id, candidate_id = str(uuid4()), str(uuid4())
+        connection = sqlite3.connect(database_path)
+        try:
+            connection.execute(
+                "INSERT INTO projects (id, name, description, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                (project_id, "Existing Phase 3", "keep", "ACTIVE"),
+            )
+            connection.execute(
+                "INSERT INTO source_videos "
+                "(id, project_id, source_type, status, stored_path, duration_seconds, "
+                "file_size, bytes_received, updated_at) "
+                "VALUES (?, ?, 'UPLOAD', 'READY', 'sources/old.mp4', 120, "
+                "100, 100, CURRENT_TIMESTAMP)",
+                (source_id, project_id),
+            )
+            connection.execute(
+                "INSERT INTO processing_jobs "
+                "(id, project_id, source_id, status, progress, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'COMPLETED', 100, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                (job_id, project_id, source_id),
+            )
+            connection.execute(
+                "INSERT INTO transcripts (id, job_id, source_id, language, words_json) "
+                "VALUES (?, ?, ?, 'en', ?)",
+                (transcript_id, job_id, source_id, '[{"text":"preserved","start":1,"end":2}]'),
+            )
+            connection.execute(
+                "INSERT INTO clip_candidates "
+                "(id, job_id, source_id, start_seconds, end_seconds, transcript, "
+                "discovery_source, score, score_signals_json) "
+                "VALUES (?, ?, ?, 1, 21, 'old candidate', 'local-transcript', 0.7, '{}')",
+                (candidate_id, job_id, source_id),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        upgrade_database(database_url)
+        connection = sqlite3.connect(database_path)
+        try:
+            assert connection.execute(
+                "SELECT name FROM projects WHERE id=?", (project_id,)
+            ).fetchone() == ("Existing Phase 3",)
+            assert connection.execute(
+                "SELECT words_json FROM transcripts WHERE id=?", (transcript_id,)
+            ).fetchone() == ('[{"text":"preserved","start":1,"end":2}]',)
+            row = connection.execute(
+                "SELECT original_start_seconds, original_end_seconds, score_version, "
+                "review_status, fingerprint "
+                "FROM clip_candidates WHERE id=?",
+                (candidate_id,),
+            ).fetchone()
+            assert row == (1.0, 21.0, "transcript-heuristics-v1", "PENDING", None)
+            warnings = connection.execute(
+                "SELECT validation_warnings_json FROM transcripts WHERE id=?", (transcript_id,)
+            ).fetchone()
+            assert warnings == ("[]",)
+            assert connection.execute(
+                "SELECT count(*) FROM sqlite_master WHERE type='trigger' "
+                "AND name LIKE 'trg_clip_candidate_owner_%'"
+            ).fetchone() == (2,)
+            try:
+                connection.execute(
+                    "INSERT INTO clip_candidates "
+                    "(id, job_id, source_id, start_seconds, end_seconds, transcript, "
+                    "discovery_source, score, score_signals_json) "
+                    "VALUES (?, ?, ?, 30, 50, 'wrong source', 'test', 0.5, '{}')",
+                    (str(uuid4()), job_id, str(uuid4())),
+                )
+            except sqlite3.IntegrityError as error:
+                assert "ownership mismatch" in str(error)
+            else:
+                raise AssertionError("candidate ownership trigger accepted a mismatched source")
+        finally:
+            connection.close()

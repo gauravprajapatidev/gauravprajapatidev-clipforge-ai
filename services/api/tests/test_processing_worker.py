@@ -12,6 +12,7 @@ from app.models import (
     SourceVideo,
     Transcript,
 )
+from clipforge.contracts import ClipPreferences, PipelineContext
 from clipforge.media.tools import MediaInfo
 from clipforge.transcription.base import TranscriptResult, Word
 from sqlalchemy import create_engine
@@ -76,20 +77,55 @@ def test_worker_persists_analysis_transcript_and_completed_job(tmp_path: Path, m
 
     class FakeTranscriber:
         async def transcribe(self, _media_path: str) -> TranscriptResult:
-            return TranscriptResult(language="en", words=[Word(text="hello", start=0.0, end=0.4)])
+            transcript = "First we explain the question and then we compare the useful results. "
+            transcript += "Finally we describe the lesson and why the method works."
+            tokens = transcript.split()
+            words = [
+                Word(
+                    text=token,
+                    start=index * 0.30,
+                    end=index * 0.30 + 0.24,
+                    confidence=0.9,
+                )
+                for index, token in enumerate(tokens)
+            ]
+            return TranscriptResult(language="en", words=words)
+
+    def short_clip_context(**values):
+        return PipelineContext(
+            **values,
+            clips=ClipPreferences(
+                minimum_duration=5,
+                maximum_duration=15,
+                target_duration=10,
+                ranking_threshold=0.1,
+            ),
+        )
 
     monkeypatch.setattr(processing_worker, "MediaToolchain", FakeMedia)
     monkeypatch.setattr(processing_worker, "WhisperXTranscriber", FakeTranscriber)
+    monkeypatch.setattr(processing_worker, "PipelineContext", short_clip_context)
     assert processing_worker.process_one()
 
     with sessions() as session:
         job = session.get(ProcessingJob, job_id)
         source = session.get(SourceVideo, source_id)
         transcript = session.query(Transcript).filter_by(job_id=job_id).one()
+        from app.models import ClipCandidate
+
+        candidates = session.query(ClipCandidate).filter_by(job_id=job_id).all()
         assert job.status == JobStatus.COMPLETED and job.progress == 100
         assert json.loads(source.media_metadata_json)["video_codec"] == "h264"
-        assert json.loads(transcript.words_json)[0]["text"] == "hello"
+        assert json.loads(transcript.words_json)[0]["text"] == "First"
         assert transcript.language == "en"
+        assert candidates
+        assert candidates[0].score_version == "transcript-heuristics-v4"
+        assert candidates[0].original_start_seconds is not None
+        assert candidates[0].score_explanations_json != "{}"
+        diagnostics = job.discovery_diagnostics
+        assert diagnostics["ranked_candidates"] == len(candidates)
+        assert diagnostics["scoring_version"] == "transcript-heuristics-v4"
+        assert diagnostics["provider"] == "local-transcript"
     assert not (tmp_path / "work" / "jobs" / job_id / "audio.wav").exists()
     engine.dispose()
 

@@ -81,6 +81,7 @@ class WhisperXTranscriber(Transcriber):
                 start=float(item["start"]),
                 end=float(item["end"]),
                 speaker_id=str(item["speaker_id"]) if item.get("speaker_id") is not None else None,
+                confidence=float(item["score"]) if item.get("score") is not None else None,
             )
             for segment in aligned.get("segments", [])
             for item in segment.get("words", [])

@@ -8,6 +8,7 @@ class Word(BaseModel):
     start: float
     end: float
     speaker_id: str | None = None
+    confidence: float | None = None
 
 
 class TranscriptResult(BaseModel):

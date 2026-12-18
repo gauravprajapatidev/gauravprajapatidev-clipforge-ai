@@ -21,7 +21,14 @@ test("create, update, track a job, and delete a project", async ({ page }) => {
   await page.getByRole("button", { name: "Save details" }).click();
   await expect(page.getByRole("button", { name: new RegExp(updatedName) })).toBeVisible();
 
-  await page.getByRole("button", { name: "Record job" }).click();
+  await page.locator("#source-video").setInputFiles({
+    name: "phase4-e2e.mp4",
+    mimeType: "video/mp4",
+    buffer: Buffer.from([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 1, 2, 3, 4])
+  });
+  await page.getByRole("button", { name: "Upload locally" }).click();
+  await expect(page.getByText("phase4-e2e.mp4")).toBeVisible();
+  await page.getByRole("button", { name: "Find clips" }).click();
   const jobHistory = page.locator('section[aria-labelledby="jobs-title"]');
   const jobRow = jobHistory.locator("li").filter({ hasText: updatedName });
   await expect(jobRow.getByText("pending", { exact: true })).toBeVisible();
@@ -32,6 +39,46 @@ test("create, update, track a job, and delete a project", async ({ page }) => {
   await page.getByRole("button", { name: "Delete selected project" }).click();
   await expect(page.getByRole("button", { name: new RegExp(updatedName) })).toHaveCount(0);
   await expect(jobRow).toHaveCount(0);
+});
+
+test("loads, filters, sorts, and reviews persisted clip candidates", async ({ page }) => {
+  await page.goto("/");
+  const jobHistory = page.locator('section[aria-labelledby="jobs-title"]');
+  const jobRow = jobHistory.locator("li").filter({ hasText: "Phase 4 E2E seed" });
+  await expect(jobRow.getByText("completed", { exact: true })).toBeVisible();
+  await expect(jobRow.getByText("Ranked clip candidates (3)")).toBeVisible();
+  await expect(jobRow.getByText("A useful lesson begins with one clear question.")).toBeVisible();
+
+  const cards = jobRow.locator("ul > li");
+  await expect(cards).toHaveCount(3);
+  await cards.nth(0).getByRole("button", { name: "Keep" }).click();
+  await expect(cards.nth(0).getByText("keep", { exact: true })).toBeVisible();
+  await cards.nth(1).getByRole("button", { name: "Discard" }).click();
+  await expect(cards.nth(1).getByText("discard", { exact: true })).toBeVisible();
+
+  await page.getByLabel("Candidate status").selectOption("KEEP");
+  await expect(jobRow.getByText("Ranked clip candidates (1)")).toBeVisible();
+  await expect(jobRow.getByText("A useful lesson begins with one clear question.")).toBeVisible();
+  await expect(jobRow.getByText("A different example shows why context matters.")).toHaveCount(0);
+
+  await page.getByLabel("Candidate status").selectOption("ALL");
+  await page.getByLabel("Sort candidates").selectOption("start_seconds");
+  await expect(cards.nth(0)).toContainText("0:05");
+
+  await page.reload();
+  const refreshed = page.locator('section[aria-labelledby="jobs-title"] li').filter({ hasText: "Phase 4 E2E seed" });
+  await expect(refreshed.getByText("keep", { exact: true })).toBeVisible();
+  await expect(refreshed.getByText("discard", { exact: true })).toBeVisible();
+});
+
+test("shows empty and failed candidate-list states", async ({ page }) => {
+  await page.goto("/");
+  const jobHistory = page.locator('section[aria-labelledby="jobs-title"]');
+  const emptyJob = jobHistory.locator("li").filter({ hasText: "Phase 4 Empty seed" });
+  await expect(emptyJob.getByText("No candidates met the ranking criteria.")).toBeVisible();
+  await page.route("**/jobs/*/clips", (route) => route.fulfill({ status: 500, body: JSON.stringify({ detail: "candidate store unavailable" }) }));
+  await page.reload();
+  await expect(page.locator(".feedback-error")).toContainText("candidate store unavailable");
 });
 
 test("shows a useful message when the local API is unavailable", async ({ page }) => {

@@ -3,26 +3,76 @@
 import asyncio
 import json
 import logging
+import os
 import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from clipforge.contracts import JobStage, PipelineContext
-from clipforge.discovery.transcript import ClipsAIFinder, validate_words
+from clipforge.discovery.transcript import ClipsAIFinder, validate_transcript
 from clipforge.media.tools import MediaToolchain
 from clipforge.orchestration.pipeline import ClipPipeline, StageResult
-from clipforge.ranking.scoring import rank_candidates
+from clipforge.ranking.scoring import SCORING_VERSION, rank_candidates
 from clipforge.transcription.whisperx import WhisperXTranscriber
 from sqlalchemy import select, update
 
 from app import models  # noqa: F401
 from app.core.config import settings
 from app.database import SessionLocal
-from app.models import ClipCandidate, JobStatus, ProcessingJob, SourceStatus, SourceVideo, Transcript
+from app.models import (
+    JobStatus,
+    ProcessingJob,
+    SourceStatus,
+    SourceVideo,
+    Transcript,
+)
+from app.services.candidates import upsert_candidate
 from app.services.sources import source_path
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def single_worker_lock(lock_path: Path):
+    """Prevent a second process from treating a live worker's jobs as interrupted."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    handle.seek(0, 2)
+    if handle.tell() == 0:
+        handle.write(b"0")
+        handle.flush()
+    handle.seek(0)
+    locked = False
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            locked = True
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = True
+    except OSError as error:
+        handle.close()
+        raise RuntimeError("Another ClipForge processing worker is already running") from error
+    try:
+        yield
+    finally:
+        if locked:
+            if os.name == "nt":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
 
 
 def _watch_cancellation(job_id: str, cancelled: threading.Event, stop: threading.Event) -> None:
@@ -83,6 +133,7 @@ def process_one() -> bool:
     )
     watcher.start()
     audio_path: Path | None = None
+    pipeline_started = time.perf_counter()
     try:
         if not source_id:
             raise ValueError("Processing job has no source video")
@@ -138,12 +189,19 @@ def process_one() -> bool:
                 job.progress = 35
             transcript = await WhisperXTranscriber().transcribe(str(audio_path))
             ensure_active()
-            words = validate_words([word.model_dump() for word in transcript.words], info.duration_seconds)
+            canonical_words = [word.model_dump(exclude_none=True) for word in transcript.words]
+            validation = validate_transcript(
+                canonical_words,
+                source_duration=info.duration_seconds,
+                language=transcript.language,
+            )
             return StageResult(
                 JobStage.TRANSCRIBING,
                 {
                     "language": transcript.language,
-                    "words": words,
+                    "words": canonical_words,
+                    "candidate_words": validation.words,
+                    "validation_warnings": validation.warnings,
                 },
             )
 
@@ -158,14 +216,22 @@ def process_one() -> bool:
             transcript_result = transcript_holder["result"]
             finder = ClipsAIFinder()
             candidates = await finder.find_candidates(
-                transcript_result["words"],
+                transcript_result["candidate_words"],
                 minimum_duration=context.clips.minimum_duration,
                 maximum_duration=context.clips.maximum_duration,
+                target_duration=context.clips.target_duration,
+                source_duration=info_holder["info"].duration_seconds,
                 language=transcript_result.get("language"),
             )
             ensure_active()
-            candidate_holder["items"] = candidates
-            return StageResult(JobStage.DISCOVERING, {"candidate_count": len(candidates)})
+            candidate_holder["discovery"] = candidates
+            return StageResult(
+                JobStage.DISCOVERING,
+                {
+                    "candidate_count": candidates.refined_candidate_count,
+                    "raw_candidate_count": candidates.raw_candidate_count,
+                },
+            )
 
         async def rank(_context: PipelineContext) -> StageResult:
             ensure_active()
@@ -175,13 +241,17 @@ def process_one() -> bool:
                     raise RuntimeError("Processing job no longer exists")
                 job.current_stage = JobStage.RANKING.value
                 job.progress = 75
+            discovery = candidate_holder["discovery"]
             ranked = rank_candidates(
-                candidate_holder["items"],
+                discovery.candidates,
                 threshold=context.clips.ranking_threshold,
                 maximum=context.clips.maximum_clips,
+                overlap_threshold=context.clips.overlap_threshold,
+                transcript_similarity_threshold=context.clips.transcript_similarity_threshold,
+                language=transcript_holder["result"].get("language"),
             )
-            candidate_holder["ranked"] = ranked
-            return StageResult(JobStage.RANKING, {"ranked_count": len(ranked)})
+            candidate_holder["ranking"] = ranked
+            return StageResult(JobStage.RANKING, {"ranked_count": len(ranked.candidates)})
 
         context = PipelineContext(
             job_id=job_id,
@@ -190,23 +260,60 @@ def process_one() -> bool:
             output_dir=work_dir / "output",
         )
         transcript_holder: dict[str, object] = {}
-        candidate_holder: dict[str, object] = {"items": [], "ranked": []}
+        candidate_holder: dict[str, object] = {"discovery": None, "ranking": None}
 
         async def save_transcript(context: PipelineContext) -> StageResult:
             result = await transcribe(context)
             transcript_holder["result"] = result.payload
             return result
 
-        asyncio.run(ClipPipeline({
-            JobStage.ANALYZING: analyze,
-            JobStage.TRANSCRIBING: save_transcript,
-            JobStage.DISCOVERING: discover,
-            JobStage.RANKING: rank,
-        }).run(context, stages=[
-            JobStage.ANALYZING, JobStage.TRANSCRIBING, JobStage.DISCOVERING, JobStage.RANKING
-        ]))
+        asyncio.run(
+            ClipPipeline(
+                {
+                    JobStage.ANALYZING: analyze,
+                    JobStage.TRANSCRIBING: save_transcript,
+                    JobStage.DISCOVERING: discover,
+                    JobStage.RANKING: rank,
+                }
+            ).run(
+                context,
+                stages=[
+                    JobStage.ANALYZING,
+                    JobStage.TRANSCRIBING,
+                    JobStage.DISCOVERING,
+                    JobStage.RANKING,
+                ],
+            )
+        )
         ensure_active()
         transcript_data = transcript_holder["result"]
+        discovery = candidate_holder["discovery"]
+        ranking = candidate_holder["ranking"]
+        durations = [candidate.duration for candidate in ranking.candidates]
+        scores = [candidate.score for candidate in ranking.candidates]
+        diagnostics = {
+            "provider": discovery.provider,
+            "raw_candidates": discovery.raw_candidate_count,
+            "refined_candidates": discovery.refined_candidate_count,
+            "ranked_candidates": len(ranking.candidates),
+            "below_threshold": ranking.below_threshold,
+            "suppressed_duplicates": len(ranking.decisions),
+            "deduplication_decisions": [decision.__dict__ for decision in ranking.decisions],
+            "rejected_reasons": discovery.rejected_reasons,
+            "rejection_details": discovery.rejection_details,
+            "warnings": [*transcript_data["validation_warnings"], *discovery.warnings],
+            "duration_seconds": {
+                "minimum": min(durations) if durations else None,
+                "median": sorted(durations)[len(durations) // 2] if durations else None,
+                "maximum": max(durations) if durations else None,
+            },
+            "score_range": {
+                "minimum": min(scores) if scores else None,
+                "maximum": max(scores) if scores else None,
+            },
+            "scoring_version": SCORING_VERSION,
+            "pipeline_seconds": round(time.perf_counter() - pipeline_started, 3),
+        }
         with SessionLocal.begin() as session:
             job = session.get(ProcessingJob, job_id)
             if job is None or job.status == JobStatus.CANCELLED:
@@ -217,26 +324,25 @@ def process_one() -> bool:
                     source_id=source_id,
                     language=transcript_data["language"],
                     words_json=json.dumps(transcript_data["words"]),
+                    validation_warnings_json=json.dumps(transcript_data["validation_warnings"]),
                 )
             )
-            for candidate in candidate_holder["ranked"]:
-                session.add(ClipCandidate(
+            job.discovery_diagnostics_json = json.dumps(diagnostics)
+            for candidate in ranking.candidates:
+                upsert_candidate(
+                    session,
                     job_id=job_id,
                     source_id=source_id,
-                    start_seconds=candidate.start,
-                    end_seconds=candidate.end,
-                    transcript=candidate.transcript,
-                    discovery_source=candidate.source,
-                    score=candidate.score,
-                    score_signals_json=json.dumps(candidate.signals),
-                ))
+                    candidate=candidate,
+                )
             job.status = JobStatus.COMPLETED
             job.current_stage = JobStage.COMPLETED.value
             job.progress = 100
             job.completed_at = job.updated_at = datetime.now(UTC)
+        logger.info("Clip discovery completed for job %s: %s", job_id, diagnostics)
         return True
     except Exception as error:
-        logger.exception("Phase 3 job %s failed", job_id)
+        logger.exception("Processing job %s failed", job_id)
         with SessionLocal.begin() as session:
             job = session.get(ProcessingJob, job_id)
             if job and job.status == JobStatus.RUNNING:
@@ -258,13 +364,18 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Process pending ClipForge transcription jobs")
     parser.add_argument("--once", action="store_true", help="Process at most one job and exit")
     args = parser.parse_args()
-    recover_interrupted_jobs()
-    while True:
-        found = process_one()
-        if args.once:
-            return
-        if not found:
-            time.sleep(2)
+    try:
+        with single_worker_lock(Path(settings.storage_dir) / "worker.lock"):
+            recover_interrupted_jobs()
+            while True:
+                found = process_one()
+                if args.once:
+                    return
+                if not found:
+                    time.sleep(2)
+    except RuntimeError as error:
+        logger.error("Could not start processing worker: %s", error)
+        raise SystemExit(2) from error
 
 
 if __name__ == "__main__":

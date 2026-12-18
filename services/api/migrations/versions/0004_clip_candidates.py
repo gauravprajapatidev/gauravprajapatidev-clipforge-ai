@@ -24,8 +24,15 @@ def upgrade() -> None:
         sa.Column("score", sa.Float(), nullable=False),
         sa.Column("score_signals_json", sa.Text(), nullable=False),
         sa.Column("review_status", sa.String(length=16), nullable=False, server_default="PENDING"),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
-        sa.CheckConstraint("start_seconds >= 0 AND end_seconds > start_seconds", name="ck_clip_candidate_bounds"),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
+            nullable=False,
+        ),
+        sa.CheckConstraint(
+            "start_seconds >= 0 AND end_seconds > start_seconds", name="ck_clip_candidate_bounds"
+        ),
         sa.CheckConstraint("score >= 0 AND score <= 1", name="ck_clip_candidate_score"),
         sa.ForeignKeyConstraint(["job_id"], ["processing_jobs.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["source_id"], ["source_videos.id"], ondelete="CASCADE"),

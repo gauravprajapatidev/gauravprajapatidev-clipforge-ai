@@ -91,6 +91,17 @@ try {
     waitFor("http://127.0.0.1:3100", web)
   ]);
 
+  const seed = start(
+    pythonExecutable,
+    [path.join(webDirectory, "e2e", "seed_candidates.py")],
+    { cwd: repositoryRoot, env: apiEnvironment }
+  );
+  const seedExit = await new Promise((resolve, reject) => {
+    seed.once("error", reject);
+    seed.once("exit", (code) => resolve(code ?? 1));
+  });
+  if (seedExit !== 0) throw new Error(`Candidate E2E seed exited with code ${seedExit}`);
+
   const testRunner = spawn(
     process.execPath,
     ["./node_modules/@playwright/test/cli.js", "test"],

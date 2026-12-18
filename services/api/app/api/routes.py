@@ -1,17 +1,26 @@
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from clipforge.acquisition.url_safety import UnsafeSourceUrl, validate_source_url
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
-from sqlalchemy import func, select
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    status,
+)
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.database import get_session
 from app.models import (
-    JobStatus,
     ClipCandidate,
+    JobStatus,
     ProcessingJob,
     Project,
     SourceStatus,
@@ -20,9 +29,9 @@ from app.models import (
     Transcript,
 )
 from app.schemas import (
-    DashboardRead,
     ClipCandidateRead,
     ClipCandidateReview,
+    DashboardRead,
     JobCreate,
     JobRead,
     ProjectCreate,
@@ -332,15 +341,40 @@ def get_transcript(job_id: UUID, session: Database) -> TranscriptRead:
 
 
 @router.get("/jobs/{job_id}/clips", response_model=list[ClipCandidateRead])
-def list_clip_candidates(job_id: UUID, session: Database) -> list[ClipCandidateRead]:
+def list_clip_candidates(
+    job_id: UUID,
+    session: Database,
+    review_status: Literal["PENDING", "KEEP", "DISCARD"] | None = None,
+    sort_by: Literal["score", "start_seconds", "created_at"] = "score",
+    sort_order: Literal["asc", "desc"] = "desc",
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    project_id: UUID | None = None,
+) -> list[ClipCandidateRead]:
     job = session.get(ProcessingJob, str(job_id))
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
-    candidates = session.scalars(
-        select(ClipCandidate)
-        .where(ClipCandidate.job_id == str(job_id))
-        .order_by(ClipCandidate.score.desc(), ClipCandidate.start_seconds)
-    )
+    if project_id is not None and job.project_id != str(project_id):
+        raise HTTPException(status_code=404, detail="Job not found in this project")
+    if job.source_id is not None:
+        source = session.get(SourceVideo, job.source_id)
+        if source is None or source.project_id != job.project_id:
+            raise HTTPException(status_code=409, detail="Job source ownership is inconsistent")
+    query = select(ClipCandidate).where(ClipCandidate.job_id == str(job_id))
+    if job.source_id is None:
+        query = query.where(ClipCandidate.id == "")
+    else:
+        query = query.where(ClipCandidate.source_id == job.source_id)
+    if review_status is not None:
+        query = query.where(ClipCandidate.review_status == review_status)
+    sort_column = {
+        "score": ClipCandidate.score,
+        "start_seconds": ClipCandidate.start_seconds,
+        "created_at": ClipCandidate.created_at,
+    }[sort_by]
+    ordering = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+    query = query.order_by(ordering, ClipCandidate.start_seconds.asc(), ClipCandidate.id.asc())
+    candidates = session.scalars(query.limit(limit).offset(offset))
     return [ClipCandidateRead.from_model(item) for item in candidates]
 
 
@@ -351,7 +385,32 @@ def review_clip_candidate(
     candidate = session.get(ClipCandidate, str(candidate_id))
     if candidate is None:
         raise HTTPException(status_code=404, detail="Clip candidate not found")
-    candidate.review_status = payload.review_status
+    job = session.get(ProcessingJob, candidate.job_id)
+    source = session.get(SourceVideo, candidate.source_id)
+    if (
+        job is None
+        or source is None
+        or job.source_id != candidate.source_id
+        or job.project_id != source.project_id
+    ):
+        raise HTTPException(status_code=404, detail="Clip candidate not found")
+    if candidate.review_status == payload.review_status:
+        return ClipCandidateRead.from_model(candidate)
+    if candidate.review_status != "PENDING":
+        raise HTTPException(status_code=409, detail="Reviewed candidates cannot be changed")
+    result = session.execute(
+        update(ClipCandidate)
+        .where(
+            ClipCandidate.id == str(candidate_id),
+            ClipCandidate.review_status == "PENDING",
+        )
+        .values(review_status=payload.review_status)
+    )
+    if result.rowcount != 1:
+        session.refresh(candidate)
+        if candidate.review_status == payload.review_status:
+            return ClipCandidateRead.from_model(candidate)
+        raise HTTPException(status_code=409, detail="Candidate review changed concurrently")
     session.commit()
     session.refresh(candidate)
     return ClipCandidateRead.from_model(candidate)
@@ -392,7 +451,7 @@ def dashboard(session: Database) -> DashboardRead:
         project_count=project_count,
         generated_clip_count=0,
         active_job_count=active_jobs,
-        processing_available=True,
+        processing_available=False,
         recent_projects=[ProjectRead.model_validate(item) for item in projects],
         recent_jobs=[JobRead.model_validate(item) for item in jobs],
     )

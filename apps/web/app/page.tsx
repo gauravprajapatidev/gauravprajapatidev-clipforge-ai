@@ -9,6 +9,16 @@ function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
+function formatTimestamp(seconds: number) {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const remainder = total % 60;
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${String(remainder).padStart(2, "0")}`
+    : `${minutes}:${String(remainder).padStart(2, "0")}`;
+}
+
 function messageFor(error: unknown) {
   return error instanceof ApiError ? error.message : "Something went wrong. Try again.";
 }
@@ -35,6 +45,8 @@ export default function Home() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [jobs, setJobs] = useState<ProcessingJob[]>([]);
   const [candidatesByJob, setCandidatesByJob] = useState<Record<string, ClipCandidate[]>>({});
+  const [candidateFilter, setCandidateFilter] = useState<"ALL" | ClipCandidate["review_status"]>("ALL");
+  const [candidateSort, setCandidateSort] = useState<"score" | "start_seconds" | "duration_seconds">("score");
   const [sources, setSources] = useState<SourceVideo[]>([]);
   const [sourceProjectId, setSourceProjectId] = useState<string | null>(null);
   const [uploadingSourceId, setUploadingSourceId] = useState<string | null>(null);
@@ -485,7 +497,22 @@ export default function Home() {
         </section>
 
         <section className="panel mt-6" aria-labelledby="jobs-title">
-          <div className="panel-heading"><div><p className="section-kicker">ACTIVITY</p><h2 id="jobs-title" className="mt-1 text-lg font-semibold">Processing history</h2></div><Activity className="text-slate-500" size={18} /></div>
+          <div className="panel-heading">
+            <div><p className="section-kicker">ACTIVITY</p><h2 id="jobs-title" className="mt-1 text-lg font-semibold">Processing history</h2></div>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="field-label text-xs">Candidate status
+                <select className="field-input mt-1 py-1" value={candidateFilter} onChange={(event) => setCandidateFilter(event.target.value as typeof candidateFilter)}>
+                  <option value="ALL">All</option><option value="PENDING">Pending review</option><option value="KEEP">Kept</option><option value="DISCARD">Discarded</option>
+                </select>
+              </label>
+              <label className="field-label text-xs">Sort candidates
+                <select className="field-input mt-1 py-1" value={candidateSort} onChange={(event) => setCandidateSort(event.target.value as typeof candidateSort)}>
+                  <option value="score">Score</option><option value="start_seconds">Start time</option><option value="duration_seconds">Duration</option>
+                </select>
+              </label>
+              <Activity className="text-slate-500" size={18} />
+            </div>
+          </div>
           {loading ? <LoadingRows /> : jobs.length === 0 ? <div className="empty-state"><Activity size={20} /><p>No processing jobs recorded.</p></div> : (
             <ul className="divide-y divide-white/[0.07]">
               {jobs.map((job) => (
@@ -499,24 +526,41 @@ export default function Home() {
                   {job.error_message ? <span className="basis-full text-xs text-rose-300">{job.error_message}</span> : null}
                   {job.status === "COMPLETED" && (
                     <div className="basis-full border-t border-white/[0.07] pt-3">
-                      <p className="mb-2 text-xs font-medium text-slate-400">Ranked clip candidates ({candidatesByJob[job.id]?.length ?? 0})</p>
+                      <p className="mb-2 text-xs font-medium text-slate-400">Ranked clip candidates ({(candidatesByJob[job.id] ?? []).filter((item) => candidateFilter === "ALL" || item.review_status === candidateFilter).length})</p>
                       {!candidatesByJob[job.id] ? <p className="text-xs text-slate-500">Loading candidates…</p> : candidatesByJob[job.id].length === 0 ? <p className="text-xs text-slate-500">No candidates met the ranking criteria.</p> : (
+                        <>
+                        {candidatesByJob[job.id].filter((candidate) => candidateFilter === "ALL" || candidate.review_status === candidateFilter).length === 0 && <p className="mb-2 text-xs text-slate-500">No candidates match this status filter.</p>}
                         <ul className="grid gap-2 sm:grid-cols-2">
-                          {candidatesByJob[job.id].map((candidate, index) => (
+                          {[...candidatesByJob[job.id]]
+                            .filter((candidate) => candidateFilter === "ALL" || candidate.review_status === candidateFilter)
+                            .sort((left, right) => {
+                              const difference = left[candidateSort] - right[candidateSort];
+                              return candidateSort === "score" ? -difference : difference;
+                            })
+                            .map((candidate, index) => (
                             <li key={candidate.id} className="border border-white/[0.08] bg-white/[0.02] p-3">
                               <div className="flex items-center justify-between gap-3 text-xs">
                                 <span className="font-medium text-lime-200">#{index + 1} · {candidate.score.toFixed(2)} score</span>
-                                <span className="text-slate-500">{Math.floor(candidate.start_seconds / 60)}:{String(Math.floor(candidate.start_seconds % 60)).padStart(2, "0")}–{Math.floor(candidate.end_seconds / 60)}:{String(Math.floor(candidate.end_seconds % 60)).padStart(2, "0")} · {Math.round(candidate.duration_seconds)}s</span>
+                                <span className="text-slate-500">{formatTimestamp(candidate.start_seconds)}–{formatTimestamp(candidate.end_seconds)} · {Math.round(candidate.duration_seconds)}s</span>
                               </div>
                               <p className="mt-2 line-clamp-3 text-sm leading-5 text-slate-300">{candidate.transcript}</p>
+                              <details className="mt-2 text-xs text-slate-400">
+                                <summary className="cursor-pointer underline underline-offset-4">Score details · {candidate.score_version}</summary>
+                                <dl className="mt-2 grid gap-1">
+                                  {Object.entries(candidate.score_signals).map(([name, value]) => (
+                                    <div key={name} className="grid grid-cols-[auto_1fr] gap-2"><dt className="capitalize">{name.replaceAll("_", " ")} · {value.toFixed(2)}</dt><dd>{candidate.score_explanations[name]}</dd></div>
+                                  ))}
+                                </dl>
+                              </details>
                               <div className="mt-3 flex items-center gap-3 text-xs">
                                 <span className="text-slate-500">{candidate.review_status.toLowerCase()}</span>
-                                <button className="ml-auto text-emerald-300 underline underline-offset-4" onClick={() => void reviewCandidate(candidate, "KEEP")}>Keep</button>
-                                <button className="text-rose-300 underline underline-offset-4" onClick={() => void reviewCandidate(candidate, "DISCARD")}>Discard</button>
+                                <button disabled={candidate.review_status !== "PENDING"} className="ml-auto text-emerald-300 underline underline-offset-4 disabled:opacity-50" onClick={() => void reviewCandidate(candidate, "KEEP")}>Keep</button>
+                                <button disabled={candidate.review_status !== "PENDING"} className="text-rose-300 underline underline-offset-4 disabled:opacity-50" onClick={() => void reviewCandidate(candidate, "DISCARD")}>Discard</button>
                               </div>
                             </li>
                           ))}
                         </ul>
+                        </>
                       )}
                     </div>
                   )}

@@ -93,6 +93,18 @@ WhisperX 3.8.6 is the latest stable release shown upstream; 3.8.7rc1 is a pre-re
 
 Pyannote emits a TorchCodec warning because its Windows decoder DLLs did not load with FFmpeg 9.1 Essentials; it reports FFmpeg 4–7 support. WhisperX's FFmpeg-based ASR and alignment completed despite this warning. Pyannote/TorchCodec decoding and diarization remain unvalidated and should not be enabled based on these checks.
 
+## Phase 4 candidate discovery and ClipsAI
+
+The root worker declares `clipsai==0.2.1` under the optional `clipsai` extra. The root `uv.lock` resolves that extra and its broad dependency graph, including Torch, Pyannote, Sentence Transformers, MediaPipe, and OpenCV. The normal API dependency is `clipforge-worker[download]`; it does not request the ClipsAI extra. The separate `services/transcriber/uv.lock` does not include ClipsAI and was not changed.
+
+The local transcript fallback and its test fixtures are verified on Windows/Python 3.11. The ClipsAI adapter has mocked API-shape/conversion tests only. The ClipsAI extra was not installed into either environment; actual package import, GPU behavior, Windows runtime dependencies, FFmpeg integration, model cache behavior, and whether its TextTiling path initiates downloads are UNVERIFIED. Keep this provider optional. Do not add it to the transcriber lock or infer Windows/CUDA compatibility from PyPI's `OS Independent` wheel tag. If enabling it, first create a separate disposable environment and test with network disabled and pre-provisioned model cache; compare Torch/Pyannote versions before considering any shared environment change.
+
+On 2026-12-18, yt-dlp metadata and downloads succeeded for three user-supplied public YouTube URLs after enabling the installed Node 24 JS runtime. Downloads used combined MP4 format 18 at 360p (H.264/AAC). WhisperX `base` completed current-source persistent-worker inference and alignment for recordings of 276, 8,117, and 15,043 seconds on the RTX 4050/CUDA; no package or lock changes were made. Required Hugging Face model files were fetched to ignored project data after sandboxed attempts showed the cache was empty. Intermittent memory readings were not continuous peak measurements. ClipsAI remains uninstalled and UNVERIFIED.
+
+Phase 4 automated results and outstanding local-media limitations are recorded in [the acceptance report](PHASE4_ACCEPTANCE.md).
+
+Phase 4.1 made no dependency or lockfile changes. A transcript-only replay used the existing installed project Python and persisted word timings; WhisperX, GPU inference, and ClipsAI were not run. The focused test invocation through `uv run` attempted to fetch `setuptools` and was blocked by sandbox network policy, so the focused suite was run with the already-installed `.venv` Python. No packages were installed. See [Phase 4.1 quality validation](PHASE4_1_QUALITY_VALIDATION.md) for replay timings and acceptance limits.
+
 The machine's Chocolatey FFmpeg 9.1 Essentials binaries resolve from `C:\ProgramData\chocolatey\bin`. The diagnostic passed executable, version, PCM encoder, and FFprobe JSON checks. Real generated media checks covered metadata, full decode, 16 kHz mono PCM WAV extraction, silent video, and truncated MP4 rejection. Rerun the diagnostic with `uv run --package clipforge-worker python -m clipforge.media.diagnostics`. Windows build providers are linked from the [FFmpeg download page](https://ffmpeg.org/download.html).
 
 ## Sources

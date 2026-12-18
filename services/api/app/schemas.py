@@ -91,6 +91,7 @@ class JobRead(BaseModel):
     updated_at: datetime
     started_at: datetime | None
     completed_at: datetime | None
+    discovery_diagnostics: dict[str, object] | None = None
 
 
 class TranscriptRead(BaseModel):
@@ -117,23 +118,39 @@ class ClipCandidateRead(BaseModel):
     source_id: str
     start_seconds: float
     end_seconds: float
+    original_start_seconds: float | None
+    original_end_seconds: float | None
     duration_seconds: float
     transcript: str
     discovery_source: str
     score: float
     score_signals: dict[str, float]
+    score_explanations: dict[str, str]
+    score_version: str
+    diagnostics: list[str]
     review_status: Literal["PENDING", "KEEP", "DISCARD"]
     created_at: datetime
 
     @classmethod
     def from_model(cls, candidate: ClipCandidate) -> "ClipCandidateRead":
         return cls(
-            id=candidate.id, job_id=candidate.job_id, source_id=candidate.source_id,
-            start_seconds=candidate.start_seconds, end_seconds=candidate.end_seconds,
+            id=candidate.id,
+            job_id=candidate.job_id,
+            source_id=candidate.source_id,
+            start_seconds=candidate.start_seconds,
+            end_seconds=candidate.end_seconds,
+            original_start_seconds=candidate.original_start_seconds,
+            original_end_seconds=candidate.original_end_seconds,
             duration_seconds=candidate.end_seconds - candidate.start_seconds,
-            transcript=candidate.transcript, discovery_source=candidate.discovery_source,
-            score=candidate.score, score_signals=json.loads(candidate.score_signals_json),
-            review_status=candidate.review_status, created_at=candidate.created_at,
+            transcript=candidate.transcript,
+            discovery_source=candidate.discovery_source,
+            score=candidate.score,
+            score_signals=json.loads(candidate.score_signals_json),
+            score_explanations=json.loads(candidate.score_explanations_json),
+            score_version=candidate.score_version,
+            diagnostics=json.loads(candidate.diagnostics_json),
+            review_status=candidate.review_status,
+            created_at=candidate.created_at,
         )
 
 

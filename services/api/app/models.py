@@ -4,13 +4,17 @@ from enum import StrEnum
 from uuid import uuid4
 
 from sqlalchemy import (
+    DDL,
     CheckConstraint,
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
+    UniqueConstraint,
+    event,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -136,6 +140,7 @@ class ProcessingJob(Base):
         index=True,
     )
     current_stage: Mapped[str | None] = mapped_column(String(40))
+    discovery_diagnostics_json: Mapped[str | None] = mapped_column(Text)
     progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
@@ -150,6 +155,12 @@ class ProcessingJob(Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     project: Mapped[Project] = relationship(back_populates="jobs")
+
+    @property
+    def discovery_diagnostics(self) -> dict[str, object] | None:
+        return (
+            json.loads(self.discovery_diagnostics_json) if self.discovery_diagnostics_json else None
+        )
 
 
 class Transcript(Base):
@@ -167,6 +178,7 @@ class Transcript(Base):
     )
     language: Mapped[str | None] = mapped_column(String(32))
     words_json: Mapped[str] = mapped_column(Text, nullable=False)
+    validation_warnings_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
     )
@@ -175,18 +187,64 @@ class Transcript(Base):
 class ClipCandidate(Base):
     __tablename__ = "clip_candidates"
     __table_args__ = (
-        CheckConstraint("start_seconds >= 0 AND end_seconds > start_seconds", name="ck_clip_candidate_bounds"),
+        CheckConstraint(
+            "start_seconds >= 0 AND end_seconds > start_seconds", name="ck_clip_candidate_bounds"
+        ),
         CheckConstraint("score >= 0 AND score <= 1", name="ck_clip_candidate_score"),
+        CheckConstraint(
+            "review_status IN ('PENDING', 'KEEP', 'DISCARD')",
+            name="ck_clip_candidate_review_status",
+        ),
+        UniqueConstraint("job_id", "fingerprint", name="uq_clip_candidate_job_fingerprint"),
+        Index("ix_clip_candidates_job_review_score", "job_id", "review_status", "score"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    job_id: Mapped[str] = mapped_column(String(36), ForeignKey("processing_jobs.id", ondelete="CASCADE"), nullable=False, index=True)
-    source_id: Mapped[str] = mapped_column(String(36), ForeignKey("source_videos.id", ondelete="CASCADE"), nullable=False, index=True)
+    job_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("processing_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("source_videos.id", ondelete="CASCADE"), nullable=False, index=True
+    )
     start_seconds: Mapped[float] = mapped_column(nullable=False)
     end_seconds: Mapped[float] = mapped_column(nullable=False)
+    original_start_seconds: Mapped[float | None] = mapped_column()
+    original_end_seconds: Mapped[float | None] = mapped_column()
     transcript: Mapped[str] = mapped_column(Text, nullable=False)
     discovery_source: Mapped[str] = mapped_column(String(64), nullable=False)
     score: Mapped[float] = mapped_column(nullable=False)
     score_signals_json: Mapped[str] = mapped_column(Text, nullable=False)
+    score_explanations_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    score_version: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="transcript-heuristics-v3"
+    )
+    diagnostics_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    fingerprint: Mapped[str | None] = mapped_column(String(64))
     review_status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False
+    )
+
+
+_CANDIDATE_OWNER_TRIGGER = """
+CREATE TRIGGER IF NOT EXISTS trg_clip_candidate_owner_{operation}
+BEFORE {operation} ON clip_candidates
+FOR EACH ROW
+WHEN NOT EXISTS (
+    SELECT 1
+    FROM processing_jobs AS job
+    JOIN source_videos AS source ON source.id = NEW.source_id
+    WHERE job.id = NEW.job_id
+      AND job.source_id = NEW.source_id
+      AND source.project_id = job.project_id
+)
+BEGIN
+    SELECT RAISE(ABORT, 'clip candidate job/source ownership mismatch');
+END
+"""
+for _operation in ("INSERT", "UPDATE"):
+    event.listen(
+        ClipCandidate.__table__,
+        "after_create",
+        DDL(_CANDIDATE_OWNER_TRIGGER.format(operation=_operation)).execute_if(dialect="sqlite"),
+    )

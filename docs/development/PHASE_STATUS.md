@@ -128,20 +128,27 @@ The Phase 3 automated tests cover media metadata/extraction, cancellation/timeou
 
 ## Phase 4: Intelligent clip discovery and candidate ranking
 
-**Status:** Implementation added; Phase 4 verification has not been run.
+**Status:** PARTIALLY COMPLETE — implementation and automated acceptance pass; real-media quality is partially validated and ClipsAI runtime remains unverified.
+
+The implementation audit confirmed the documented discovery, validation, refinement, scoring, deduplication, persistence, and review behavior, and found that the worker re-transcribes every claimed job instead of reusing a persisted transcript. On 2026-12-18, the three user-supplied YouTube sources completed the current Phase 4 worker: the educational and conversation runs each produced ten candidates and had five candidates manually reviewed through the API; the monologue produced zero candidates despite 812 transcript words. Manual review found high-scoring poor/nested candidates, and no audio playback review was performed. The results, source metadata, timings, and failure separation are in the [acceptance report](../operations/PHASE4_ACCEPTANCE.md). Phase 4 remains PARTIALLY COMPLETE.
 
 ### Delivered
 
 - Extended the persistent worker pipeline through transcript validation, discovery, ranking, overlap suppression, and candidate persistence.
 - Added a lazy ClipsAI adapter that converts Phase 3 word timings into ClipsAI's transcript shape without retranscribing. ClipsAI failures or missing packages fall back to local sentence and pause boundaries.
-- Added transcript-only ranking signals for hooks, completeness, information value, intensity, standalone context, and endings. Candidates include their score breakdown and are de-duplicated by temporal overlap.
-- Added Alembic revision `0004_clip_candidates`, candidate listing and review APIs, and Keep/Discard review controls in the dashboard.
+- Added six explainable transcript-only ranking heuristics; scores and explanations carry a scoring version. Duplicate suppression combines temporal coverage and transcript similarity.
+- Added Alembic revisions `0004_clip_candidates` through `0006_candidate_ownership`, candidate listing/review APIs, persisted review state, and Keep/Discard controls in the dashboard.
 - Added a source-specific **Find clips** action and progress polling for queued jobs.
+- Added validation diagnostics, original/refined boundary provenance, candidate fingerprints for idempotent reruns, query limits, and a single-worker process lock.
 
 ### ClipsAI compatibility assessment
 
-PyPI currently publishes ClipsAI 0.2.1 (MIT, Python >=3.9). Its package metadata brings in Torch, Pyannote, Sentence Transformers, MediaPipe, OpenCV, and other broad dependencies. That graph has not been installed or runtime-verified with the working Phase 3 Windows CUDA environment. The integration therefore stays optional and isolated behind an adapter; normal discovery remains local and does not require a ClipsAI install or cloud inference. The adapter uses ClipsAI's `ClipFinder`/`Transcription` API and existing aligned words when that optional package is usable.
+The project resolves ClipsAI 0.2.1 (MIT, Python >=3.9) only through the worker's optional `clipsai` extra. It is not installed in the API or verified transcriber environments. Its broad Torch, Pyannote, Sentence Transformers, MediaPipe, OpenCV, and other dependencies have not been installed or runtime-verified on Windows/CUDA. Mocked provider-output tests cover candidate boundary refinement only; actual adapter import, conversion, and runtime compatibility are UNVERIFIED. The local fallback remains the exercised provider when the package is absent.
 
 ### Verification
 
-No Phase 4 tests, lint, or frontend build were run in this change. The Phase 3 environment and its separate transcription lock were left untouched. Root `uv.lock` was updated for the optional ClipsAI extra only.
+Automated Phase 4 verification on 2026-12-18 passed 64 Python tests, Ruff, frontend lint/typecheck/build, five E2E tests, and fresh/Phase 3-to-head migration checks. The later supplied-URL pipeline used the existing transcriber environment and local discovery; no dependency lock or package environment changed. All three jobs completed with the current worker source and persisted transcripts/diagnostics/candidates where generated. Real-media candidate evidence remains partial because the monologue returned no candidates and text/timing review did not include audio playback. See [Phase 4 acceptance report](../operations/PHASE4_ACCEPTANCE.md) and [discovery/scoring design](../architecture/CLIP_DISCOVERY.md).
+
+### Phase 4.1 quality follow-up (2026-12-18)
+
+**Status: PARTIALLY COMPLETE.** The Hindi zero-candidate cause is confirmed from the persisted transcript: 30 sampled windows were cut off at long pauses or transcript end below the 20-second minimum. Per-window diagnostics and Hindi danda recognition are implemented. Candidate scoring is versioned v4 with a dependent-opening penalty; nested transcript-contained ranges are now suppressed. Same-transcript replay suppressed 3 education and 5 conversation nested ranges; the Hindi source still returns zero candidates. Audio playback review and a decision about pause bridging or shorter clips remain open. See [Phase 4.1 quality validation](../operations/PHASE4_1_QUALITY_VALIDATION.md); the original baseline remains in [Phase 4 acceptance](../operations/PHASE4_ACCEPTANCE.md).

@@ -53,13 +53,16 @@ Allowed state changes are `PENDING -> RUNNING | CANCELLED | FAILED` and `RUNNING
 | `id` | UUID text | Primary key |
 | `job_id`, `source_id` | UUID text | Required foreign keys; candidates are removed with their job or source |
 | `start_seconds`, `end_seconds` | float | Non-negative, end must be after start |
+| `original_start_seconds`, `original_end_seconds` | float nullable | Provider range before safe word/sentence boundary refinement |
 | `transcript` | text | Word-aligned transcript for the candidate range |
 | `discovery_source` | text | `clipsai-texttiling` or local transcript fallback |
 | `score` | float | 0–1 weighted quality score |
 | `score_signals_json` | text | Hook, completeness, information, intensity, standalone context, ending |
+| `score_explanations_json`, `score_version` | text | Explanation per signal and deterministic algorithm version |
+| `diagnostics_json`, `fingerprint` | text | Refinement/dedup diagnostics and stable per-job upsert key |
 | `review_status` | text | `PENDING`, `KEEP`, or `DISCARD` |
 | `created_at` | timestamp | Required |
 
 ## Migrations and recovery
 
-Alembic revisions `0001_projects_jobs` through `0004_clip_candidates` create and extend the project, source, transcript, and candidate tables. The API applies pending revisions during startup. SQLite foreign keys and a five-second busy timeout are enabled on API connections.
+Alembic revisions `0001_projects_jobs` through `0006_candidate_ownership` create and extend the project, source, transcript, and candidate tables. Revision `0005` adds diagnostics, score provenance, fingerprints, and uniqueness per job/fingerprint. Revision `0006` adds SQLite triggers that enforce job/source/project ownership for candidate inserts and updates. The API applies pending revisions during startup. SQLite foreign keys and a five-second busy timeout are enabled on API connections.
