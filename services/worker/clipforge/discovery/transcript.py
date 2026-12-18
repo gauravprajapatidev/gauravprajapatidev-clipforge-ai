@@ -13,7 +13,7 @@ from typing import Any
 from clipforge.discovery.base import ClipCandidate, DiscoveryOutput
 
 logger = logging.getLogger(__name__)
-SCORE_VERSION = "transcript-heuristics-v3"
+SCORE_VERSION = "transcript-heuristics-v5"
 _SENTENCE_END = re.compile(r"[.!?।॥][\"')\]]*$")
 _NO_SPACE_BEFORE = set(",.!?;:%)]}'\"")
 _SUPPORTED_CLIPSAI_LANGUAGES = {"en", "eng"}

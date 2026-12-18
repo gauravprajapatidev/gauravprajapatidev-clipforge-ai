@@ -100,19 +100,19 @@ Worker diagnostics report pipeline totals of 17.90, 250.11, and 460.98 seconds. 
 
 ## Classification
 
-The baseline above is retained as originally recorded. Phase 4.1's subsequent transcript-only replay, exact Hindi rejected-window diagnostics, v4 scoring and nested suppression results are documented separately in [Phase 4.1 quality validation](PHASE4_1_QUALITY_VALIDATION.md). That follow-up does not replace the historical job results or manual labels below.
+The baseline above is retained as originally recorded. Phase 4.1's transcript-only replay, exact Hindi rejected-window diagnostics, v4/v5 scoring and nested suppression results are documented separately in [Phase 4.1 quality validation](PHASE4_1_QUALITY_VALIDATION.md). The final acceptance pass validated the ten legacy transcript/timing review windows and replayed complete discovery/ranking v5 from the three persisted transcripts. A 20-candidate/30-Hindi-window listening kit is now available at `.clipforge-data/media/phase4-review/`; human labels are still pending. Historical scores and acceptance results were not mutated.
 
 | Area | Status | Evidence / remaining work |
 | --- | --- | --- |
 | Automated backend/frontend checks | COMPLETE | Test/lint/typecheck/build/E2E commands listed above pass. |
 | Transcript validation and deterministic logic | COMPLETE | Tests cover structural rejection, conservative correction, warnings, fallback, and refinement. Segment-level comparison is unavailable in current Phase 3 storage. |
-| Candidate quality on real recordings | PARTIALLY COMPLETE | Three supplied recordings ran through current Phase 4; top five reviewed for education and conversation. Monologue yielded no candidates; review used transcript/timing data without audio playback. |
+| Candidate quality on real recordings | PARTIALLY COMPLETE | Three supplied recordings ran through v3 end-to-end; v5 discovery/ranking replay passed from preserved transcripts. The listening kit contains 20 ID-validated candidate excerpts and 30 Hindi windows; audio labels and Hindi listening decision are pending. |
 | Fresh and Phase 3 database migration | COMPLETE | Revisions through `0006`; no tested rows lost; ownership trigger enforced. |
 | API/frontend review persistence | COMPLETE | API tests and browser reload persistence pass. |
-| Worker/persistence reliability | PARTIALLY COMPLETE | Current-source transcripts and candidates persisted through API retrieval. Worker startup recovered an interrupted job as FAILED and its replacement completed. Real-media cancellation during discovery, repeated discovery, and review-state preservation were not exercised in this run. |
+| Worker/persistence reliability | PARTIALLY COMPLETE | Current-source worker restart completed all three fresh v5 jobs and persisted 20 v5 candidate rows; a real running job cancellation reached `CANCELLED`. API/E2E checks cover review-state persistence/idempotent upsert. Historical v3 rows remain unchanged. Full human label preservation cannot yet be checked because no audio labels have been entered. |
 | ClipsAI Windows/runtime compatibility | UNVERIFIED | Mocked adapter only; package was not installed. Model/cache/network behavior not tested. |
-| Performance | PARTIALLY COMPLETE | Real worker totals and intermittent RAM/VRAM samples recorded; individual stage timings, continuous peak memory, and cancellation latency remain unmeasured. |
+| Performance | PARTIALLY COMPLETE | Historical v3 and fresh v5 full-pipeline totals and sampled worker RSS are recorded in the Phase 4.1 report. Stage intervals are coarse; instrumented stage timers, isolated VRAM, and continuous memory peaks remain unavailable. |
 | Existing Phases 1–3 regression | PARTIALLY COMPLETE | Full automated suite passes and Phase 3 environment was unchanged; separate Phase 3 CUDA smoke was not rerun during this acceptance pass. |
-| Phase 4 overall | PARTIALLY COMPLETE | Current worker processed all supplied recordings, but one produced no candidates and review found high-scoring poor/nested candidates. ClipsAI runtime and reliability gates remain open. |
+| Phase 4 overall | PARTIALLY COMPLETE | Fresh v5 full pipelines completed on all three recordings; Hindi still returns zero candidates and historical POOR candidates still score as high as 0.8717. Human listening labels, the Hindi duration/pause decision, and ClipsAI runtime verification remain open. |
 
 No Phase 5 rendering, crop editing, subtitles, diarization, or upload features were added.

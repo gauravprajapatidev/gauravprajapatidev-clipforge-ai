@@ -8,7 +8,7 @@ from difflib import SequenceMatcher
 
 from clipforge.discovery.base import ClipCandidate
 
-SCORING_VERSION = "transcript-heuristics-v4"
+SCORING_VERSION = "transcript-heuristics-v5"
 SIGNAL_NAMES = (
     "hook",
     "completeness",
@@ -138,6 +138,9 @@ def evaluate_candidate(
     final_word = words[-1].strip("’'-") if words else ""
     opening_word = words[0].strip("’'-") if words else ""
     complete_punctuation = bool(re.search(r"[.!?][\"')\]]*$", candidate.transcript.strip()))
+    weak_terminal_punctuation = bool(
+        re.search(r"(?:[,;:—–…-]|\.\.\.)[\"')\]]*$", candidate.transcript.strip())
+    )
     supported_english = (language or "").casefold() in {"en", "eng"}
     duration = max(candidate.duration, 0.01)
     words_per_minute = len(words) * 60 / duration
@@ -168,7 +171,14 @@ def evaluate_candidate(
             "hook": min(1.0, 0.45 + 0.35 * hook_cue + 0.20 * question)
             if supported_english
             else 0.5,
-            "completeness": 0.15 + 0.45 * min(len(words) / 10, 1.0) + 0.40 * complete_punctuation
+            "completeness": (
+                min(
+                    0.15 + 0.45 * min(len(words) / 10, 1.0) + 0.40 * complete_punctuation,
+                    0.30,
+                )
+                if weak_terminal_punctuation
+                else 0.15 + 0.45 * min(len(words) / 10, 1.0) + 0.40 * complete_punctuation
+            )
             if terminal_closure
             else 0.10,
             "information_value": min(1.0, 0.20 + 0.60 * lexical_diversity + 0.20 * explanatory_cue)
@@ -186,11 +196,20 @@ def evaluate_candidate(
                 0.0,
                 min(1.0, len(content_words) / 35) - (0.30 if dependent_opening else 0.0),
             ),
-            "ending": min(
-                1.0,
-                0.20
-                + 0.55 * complete_punctuation
-                + 0.25 * (final_word in _ENDING if supported_english else 0),
+            "ending": (
+                min(
+                    0.05,
+                    0.20
+                    + 0.55 * complete_punctuation
+                    + 0.25 * (final_word in _ENDING if supported_english else 0),
+                )
+                if weak_terminal_punctuation
+                else min(
+                    1.0,
+                    0.20
+                    + 0.55 * complete_punctuation
+                    + 0.25 * (final_word in _ENDING if supported_english else 0),
+                )
             ),
         }
         if dependent_opening:
@@ -205,7 +224,8 @@ def evaluate_candidate(
             ),
             "completeness": (
                 "Heuristic: 0.45 length credit up to 10 words plus 0.40 terminal punctuation; "
-                "the English connector list sets incomplete endings to 0.10 for all languages."
+                "weak terminal punctuation caps this signal at 0.30; the English connector list "
+                "sets incomplete endings to 0.10 for all languages."
             ),
             "information_value": (
                 "Heuristic: content-word lexical diversity (0.60) and English explanation cue "
@@ -228,9 +248,11 @@ def evaluate_candidate(
             ),
             "ending": (
                 "Heuristic: terminal punctuation (0.55) and English closure cue (0.25); "
+                "trailing comma, colon, semicolon, dash, or ellipsis caps this signal at 0.05; "
                 "absence is not proof of an unfinished thought."
                 if supported_english
-                else "Heuristic: terminal punctuation (0.55); English closure cues are not used."
+                else "Heuristic: terminal punctuation (0.55); weak trailing punctuation caps "
+                "this signal at 0.05; English closure cues are not used."
             ),
         }
 
@@ -239,6 +261,10 @@ def evaluate_candidate(
     if not supported_english:
         diagnostics.append(
             "English-only lexical cues were replaced with neutral values for this language"
+        )
+    if weak_terminal_punctuation:
+        diagnostics.append(
+            "Weak terminal punctuation suggests a possible cutoff; transcript evidence only"
         )
     return candidate.model_copy(
         update={

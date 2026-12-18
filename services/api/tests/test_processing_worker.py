@@ -119,12 +119,12 @@ def test_worker_persists_analysis_transcript_and_completed_job(tmp_path: Path, m
         assert json.loads(transcript.words_json)[0]["text"] == "First"
         assert transcript.language == "en"
         assert candidates
-        assert candidates[0].score_version == "transcript-heuristics-v4"
+        assert candidates[0].score_version == "transcript-heuristics-v5"
         assert candidates[0].original_start_seconds is not None
         assert candidates[0].score_explanations_json != "{}"
         diagnostics = job.discovery_diagnostics
         assert diagnostics["ranked_candidates"] == len(candidates)
-        assert diagnostics["scoring_version"] == "transcript-heuristics-v4"
+        assert diagnostics["scoring_version"] == "transcript-heuristics-v5"
         assert diagnostics["provider"] == "local-transcript"
     assert not (tmp_path / "work" / "jobs" / job_id / "audio.wav").exists()
     engine.dispose()

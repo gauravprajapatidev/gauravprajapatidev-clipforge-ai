@@ -216,7 +216,7 @@ class ClipCandidate(Base):
     score_signals_json: Mapped[str] = mapped_column(Text, nullable=False)
     score_explanations_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     score_version: Mapped[str] = mapped_column(
-        String(64), nullable=False, default="transcript-heuristics-v3"
+        String(64), nullable=False, default="transcript-heuristics-v5"
     )
     diagnostics_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     fingerprint: Mapped[str | None] = mapped_column(String(64))

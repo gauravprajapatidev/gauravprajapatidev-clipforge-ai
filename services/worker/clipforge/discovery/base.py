@@ -14,7 +14,7 @@ class ClipCandidate(BaseModel):
     original_end: float | None = None
     score: float = 0.0
     signals: dict[str, float] = Field(default_factory=dict)
-    score_version: str = "transcript-heuristics-v3"
+    score_version: str = "transcript-heuristics-v5"
     diagnostics: list[str] = Field(default_factory=list)
     signal_explanations: dict[str, str] = Field(default_factory=dict)
 

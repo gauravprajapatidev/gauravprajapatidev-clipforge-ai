@@ -69,7 +69,7 @@ def test_non_english_candidates_do_not_claim_english_keyword_cues() -> None:
     scored = evaluate_candidate(candidate, language="es")
     assert scored.signals["hook"] == 0.5
     assert any("English-only lexical cues" in diagnostic for diagnostic in scored.diagnostics)
-    assert scored.score_version == "transcript-heuristics-v4"
+    assert scored.score_version == "transcript-heuristics-v5"
     assert "Neutral 0.50" in scored.signal_explanations["hook"]
     assert "no English explanation cue" in scored.signal_explanations["information_value"]
     assert "exclamation markers are not used" in scored.signal_explanations["intensity"]
@@ -134,7 +134,21 @@ def test_dependent_opening_reduces_hook_and_standalone_scores() -> None:
     )
     assert dependent.signals["hook"] < self_contained.signals["hook"]
     assert dependent.signals["standalone_context"] < self_contained.signals["standalone_context"]
-    assert dependent.score_version == "transcript-heuristics-v4"
+    assert dependent.score_version == "transcript-heuristics-v5"
+
+
+def test_weak_terminal_punctuation_penalizes_possible_cutoffs() -> None:
+    complete = evaluate_candidate(
+        ClipCandidate(start=0, end=30, transcript="This is a 2024 number.")
+    )
+    cutoff = evaluate_candidate(ClipCandidate(start=0, end=30, transcript="This is a 2024 number,"))
+    assert cutoff.signals["completeness"] < complete.signals["completeness"]
+    assert cutoff.signals["ending"] == 0.05
+    assert cutoff.score < complete.score
+    assert any("possible cutoff" in item for item in cutoff.diagnostics)
+    assert "caps this signal at 0.30" in cutoff.signal_explanations["completeness"]
+    assert "caps this signal at 0.05" in cutoff.signal_explanations["ending"]
+    assert cutoff.score_version == "transcript-heuristics-v5"
 
 
 def test_rank_threshold_and_deduplication_thresholds_are_validated() -> None:

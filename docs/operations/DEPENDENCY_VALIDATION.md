@@ -105,6 +105,8 @@ Phase 4 automated results and outstanding local-media limitations are recorded i
 
 Phase 4.1 made no dependency or lockfile changes. A transcript-only replay used the existing installed project Python and persisted word timings; WhisperX, GPU inference, and ClipsAI were not run. The focused test invocation through `uv run` attempted to fetch `setuptools` and was blocked by sandbox network policy, so the focused suite was run with the already-installed `.venv` Python. No packages were installed. See [Phase 4.1 quality validation](PHASE4_1_QUALITY_VALIDATION.md) for replay timings and acceptance limits.
 
+The v5 weak-terminal-punctuation scoring adjustment also made no dependency or lockfile changes. It uses existing Python and transcript text only; WhisperX, GPU inference, FFmpeg, and ClipsAI are not involved. The focused score tests and full worker/API test suites passed using the existing `.venv` Python. See the quality validation report for test output and remaining media-review limits.
+
 The machine's Chocolatey FFmpeg 9.1 Essentials binaries resolve from `C:\ProgramData\chocolatey\bin`. The diagnostic passed executable, version, PCM encoder, and FFprobe JSON checks. Real generated media checks covered metadata, full decode, 16 kHz mono PCM WAV extraction, silent video, and truncated MP4 rejection. Rerun the diagnostic with `uv run --package clipforge-worker python -m clipforge.media.diagnostics`. Windows build providers are linked from the [FFmpeg download page](https://ffmpeg.org/download.html).
 
 ## Sources
