@@ -1,8 +1,14 @@
 # Development Phase Status
 
+## Current readiness
+
+Phases 5–8 are complete, and the local application workflows are implemented. The project is not fully accepted for unattended use: Phase 4 still needs human audio judgments and an evidence-based Hindi discovery decision; Phase 0/3 still have peak-memory and optional decoder compatibility checks open. The developer guide documents the API, web, and separate transcription-worker run commands. The dashboard processing-availability value is still a placeholder and should not be used as a worker health check.
+
+Local runtime spot-check (2026-12-18): FFmpeg/FFprobe diagnostics report ready; the isolated worker CLI responds; WhisperX imports from the transcriber environment with Torch 2.8.0+cu128 and CUDA available. This confirms the local dependencies load, but does not replace a fresh end-to-end user-media run or Phase 4 audio acceptance.
+
 ## Phase 0: Repository research and dependency feasibility
 
-**Status:** Audit complete; Windows media/AI integration gates remain open for their relevant phases.
+**Status:** Audit complete; peak inference memory measurement remains open.
 
 - Audited the repository, versions, Windows tools, NVIDIA driver/GPU, and official dependency metadata.
 - The machine has Python 3.11, Node 24, pnpm 12, and an RTX 4050 Laptop GPU reporting 6 GiB VRAM.
@@ -93,7 +99,7 @@ uv uses `.uv-cache` because the default cache under the user profile is inaccess
 
 ## Phase 3: Media analysis and transcription
 
-**Status:** IMPLEMENTATION COMPLETE; visible media, CPU, CUDA, and persistent-worker smoke checks passed.
+**Status:** IMPLEMENTATION COMPLETE; visible media, CPU, CUDA, and persistent-worker smoke checks passed. Peak memory and Pyannote/TorchCodec decoder compatibility remain open.
 
 ### Delivered
 
@@ -104,7 +110,7 @@ uv uses `.uv-cache` because the default cache under the user profile is inaccess
 - Added `services/transcriber/pyproject.toml` and its independent `uv.lock`. Installed Python 3.11/Windows with WhisperX 3.8.6, PyTorch/torchvision/torchaudio 2.8.0/0.23.0/2.8.0 CUDA 12.8 wheels, CTranslate2 4.9.3, faster-whisper 1.2.1, Pyannote Audio 4.2.0, and TorchCodec 0.7.0. Lock and install are isolated from the API `.venv`.
 - The transcription runtime passes a real CPU and CUDA run on an 11-second English speech clip using WhisperX `tiny`: both returned 22 aligned words. The persistent worker then processed an 11-second local video with the default `base` model on CUDA, persisted 22 words, and completed the job at 100%.
 - The detected device is NVIDIA GeForce RTX 4050 Laptop GPU; Torch reports CUDA 12.8 and available, and CTranslate2 reports one CUDA device. Peak RAM/VRAM was not sampled.
-- Start the persistent worker with `uv run --project services/transcriber clipforge-process-jobs`.
+- Start the persistent worker after syncing with `uv sync --project services/transcriber --locked`; run it with `uv run --no-sync --project services/transcriber clipforge-process-jobs`.
 
 ### Local machine setup
 
@@ -155,4 +161,16 @@ Automated Phase 4 verification on 2026-12-18 passed 64 Python tests, Ruff, front
 
 ## Phase 5: Clip rendering and export
 
-**Status: IN PROGRESS.** Added a standalone FFmpeg renderer adapter for trimmed, center-cropped vertical H.264/AAC MP4 output with FFprobe checks and atomic output replacement. It is not yet connected to API candidate selection or the persistent worker. Captions, speaker-aware reframing, output persistence, and user download are open. See the [Phase 5 plan](../operations/PHASE5_PLAN.md). Phase 4 remains PARTIALLY COMPLETE.
+**Status: COMPLETE.** Candidate rendering, persistent queueing, output metadata, confined playback/download, aspect-ratio options, cancellation, and renderer checks are implemented. Captions and speaker-aware reframing remain deferred. See the [Phase 5 plan](../operations/PHASE5_PLAN.md). Phase 4 remains PARTIALLY COMPLETE.
+
+## Phase 6: Recoverable clip renders
+
+**Status: COMPLETE.** Failed or cancelled attempts can be retried as new render records with saved preferences; the original history remains intact. See the [Phase 6 plan](../operations/PHASE6_PLAN.md).
+
+## Phase 7: Completed clip library
+
+**Status: COMPLETE.** Completed renders can be browsed, filtered by project, played, and downloaded from the workspace library. Missing and out-of-storage files are excluded. See the [Phase 7 plan](../operations/PHASE7_PLAN.md).
+
+## Phase 8: Multi-clip archive export
+
+**Status: COMPLETE.** Users can select library clips and download a validated ZIP containing the MP4s and a metadata manifest. Temporary archives are cleaned up and source outputs remain unchanged. See the [Phase 8 plan](../operations/PHASE8_PLAN.md).

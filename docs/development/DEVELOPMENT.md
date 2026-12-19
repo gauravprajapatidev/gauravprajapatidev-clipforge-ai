@@ -5,7 +5,8 @@
 - Node.js 24 or newer and pnpm 12.
 - Python 3.11 and uv.
 - yt-dlp is installed from the pinned worker download extra by `uv sync --all-packages`.
-- FFmpeg is not required for uploads or progressive downloads; merging separate streams requires it.
+- FFmpeg and FFprobe are required to analyze sources and render clips. Check them with `uv run --package clipforge-worker python -m clipforge.media.diagnostics`.
+- The transcription worker uses the separate `services/transcriber` environment; install it with `uv sync --project services/transcriber --locked`.
 
 ## Install
 
@@ -13,6 +14,7 @@
 corepack enable
 pnpm install
 uv sync --all-packages
+uv sync --project services/transcriber --locked
 Copy-Item .env.example .env
 ```
 
@@ -29,6 +31,14 @@ Start the web app in another terminal:
 ```powershell
 pnpm --filter @clipforge/web dev
 ```
+
+Start the persistent transcription/render worker in a third terminal:
+
+```powershell
+uv run --no-sync --project services/transcriber clipforge-process-jobs
+```
+
+Keep the API, web app, and worker running while processing jobs. The worker uses the same `.env` and database as the API; the transcription project's Python dependencies remain isolated from the API environment. The first transcription may download model files, so configure a persistent Hugging Face cache and access if the selected model requires it.
 
 The UI is at `http://localhost:3000`; API docs are at `http://127.0.0.1:8000/docs`. The API binds to loopback by default and applies pending Alembic migrations on startup. The default database is `.clipforge-data/clipforge.db`; source media is stored in `.clipforge-data/media`.
 
@@ -59,6 +69,6 @@ uv run --package clipforge-api alembic -c services/api/alembic.ini current
 uv run --package clipforge-api alembic -c services/api/alembic.ini upgrade head
 ```
 
-The API and worker are separate runtime processes. Phase 2 uses yt-dlp in the acquisition adapter for URL import; it does not start the processing pipeline. Pending jobs remain unprocessed.
+The API, web app, and processing worker are separate runtime processes. URL import uses yt-dlp in the API acquisition task; the processing worker handles analysis, transcription, discovery, and rendering. Run the media diagnostic before submitting a job. The dashboard's processing-availability metric is currently a placeholder and always reports “Not set up”; verify worker operation from the running process and job status instead.
 
 Uploads initialize a source record, then send the raw file body to `PUT /api/v1/sources/{id}/content`. The web client uses XHR to show browser upload progress and can cancel the request. URL import returns an acquisition record immediately and the API reports progress through `GET /api/v1/sources/{id}`. If the API restarts during an acquisition, that in-memory task does not resume; submit the source again after it fails.
