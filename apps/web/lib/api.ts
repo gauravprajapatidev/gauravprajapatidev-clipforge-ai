@@ -68,7 +68,10 @@ export interface ClipCandidate {
 
 export interface ClipRender {
   id: string;
-  candidate_id: string;
+  candidate_id: string | null;
+  source_id: string;
+  start_seconds: number;
+  end_seconds: number;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
   preferences: { width: number; height: number; aspect_ratio: string };
   file_size_bytes: number | null;
@@ -85,7 +88,8 @@ export interface ClipLibraryItem {
   id: string;
   project_id: string;
   project_name: string;
-  candidate_id: string;
+  origin: "MANUAL" | "AI_CANDIDATE";
+  candidate_id: string | null;
   transcript: string;
   start_seconds: number;
   end_seconds: number;
@@ -191,6 +195,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   dashboard: () => request<Dashboard>("/dashboard"),
   health: () => request<{ status: string; service: string }>("/health"),
+  workerHealth: () => request<{ available: boolean; status: string; last_heartbeat: string | null }>("/worker/health"),
   listProjects: () => request<Project[]>("/projects"),
   getProject: (id: string) => request<Project>(`/projects/${id}`),
   createProject: (name: string, description: string) =>
@@ -232,6 +237,25 @@ export const api = {
     }),
   listClipRenders: (id: string) =>
     request<ClipRender[]>(`/clips/${id}/renders`),
+  createManualClipRender: (
+    sourceId: string,
+    start_seconds: number,
+    end_seconds: number,
+    width: number,
+    height: number,
+    aspect_ratio: string,
+  ) =>
+    request<ClipRender>(`/sources/${sourceId}/renders`, {
+      method: "POST",
+      body: JSON.stringify({
+        start_seconds,
+        end_seconds,
+        width,
+        height,
+        aspect_ratio,
+      }),
+    }),
+  getClipRender: (id: string) => request<ClipRender>(`/renders/${id}`),
   listClipLibrary: (projectId?: string, limit = 50, offset = 0) =>
     request<ClipLibraryPage>(
       `/renders/library?limit=${limit}&offset=${offset}${projectId ? `&project_id=${encodeURIComponent(projectId)}` : ""}`,
@@ -242,6 +266,7 @@ export const api = {
     request<ClipRender>(`/renders/${id}/retry`, { method: "POST" }),
   downloadClipArchive,
   renderDownloadUrl: (path: string) => `${API_BASE_URL}${path}`,
+  sourceVideoUrl: (id: string) => `${API_BASE_URL}/api/v1/sources/${id}/video`,
   listSources: (projectId: string) =>
     request<SourceVideo[]>(`/sources?project_id=${projectId}`),
   initializeUpload: (projectId: string, file: File) =>

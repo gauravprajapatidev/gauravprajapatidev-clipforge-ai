@@ -652,3 +652,201 @@ def test_clip_archive_rejects_missing_unavailable_and_duplicate_render_ids(
         ).status_code
         == 422
     )
+
+
+def test_manual_clip_render_is_created_without_an_ai_candidate(
+    client_and_sessions, tmp_path, monkeypatch
+) -> None:
+    client, sessions = client_and_sessions
+    _project_id, source_id, _job_id, _candidate_id = add_source_job_candidate(sessions)
+    media_file = tmp_path / "source.mp4"
+    media_file.write_bytes(b"video fixture")
+
+    class FakeMediaInfo:
+        duration_seconds = 100.0
+
+        def model_dump_json(self):
+            return '{"duration_seconds":100.0}'
+
+    class FakeToolchain:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def probe(self, _path):
+            return FakeMediaInfo()
+
+    monkeypatch.setattr("app.api.routes.source_path", lambda _path: media_file)
+    monkeypatch.setattr("app.api.routes.MediaToolchain", FakeToolchain)
+    response = client.post(
+        f"/api/v1/sources/{source_id}/renders",
+        json={"start_seconds": 12.5, "end_seconds": 42.5},
+    )
+
+    assert response.status_code == 202
+    payload = response.json()
+    assert payload["candidate_id"] is None
+    assert payload["source_id"] == source_id
+    assert payload["start_seconds"] == 12.5
+    assert payload["end_seconds"] == 42.5
+    assert payload["status"] == "PENDING"
+    with sessions() as session:
+        render = session.get(ClipRender, payload["id"])
+        assert render.candidate_id is None
+        assert render.source_id == source_id
+
+
+def test_manual_clip_render_rejects_ranges_outside_source_duration(
+    client_and_sessions, tmp_path, monkeypatch
+) -> None:
+    client, sessions = client_and_sessions
+    _project_id, source_id, _job_id, _candidate_id = add_source_job_candidate(sessions)
+    media_file = tmp_path / "source.mp4"
+    media_file.write_bytes(b"video fixture")
+
+    class FakeMediaInfo:
+        duration_seconds = 40.0
+
+        def model_dump_json(self):
+            return "{}"
+
+    class FakeToolchain:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def probe(self, _path):
+            return FakeMediaInfo()
+
+    monkeypatch.setattr("app.api.routes.source_path", lambda _path: media_file)
+    monkeypatch.setattr("app.api.routes.MediaToolchain", FakeToolchain)
+    response = client.post(
+        f"/api/v1/sources/{source_id}/renders",
+        json={"start_seconds": 30, "end_seconds": 41},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Clip end exceeds the source video duration"
+
+
+def test_manual_clip_render_rejects_invalid_range(client_and_sessions) -> None:
+    client, sessions = client_and_sessions
+    _project_id, source_id, _job_id, _candidate_id = add_source_job_candidate(sessions)
+    response = client.post(
+        f"/api/v1/sources/{source_id}/renders",
+        json={"start_seconds": 20, "end_seconds": 10},
+    )
+    assert response.status_code == 422
+
+
+def test_manual_render_is_in_library_and_zip_export(client_and_sessions, tmp_path, monkeypatch) -> None:
+    client, sessions = client_and_sessions
+    project_id, source_id, _job_id, _candidate_id = add_source_job_candidate(sessions)
+    render_root = tmp_path / "renders"
+    render_root.mkdir()
+    output = render_root / "manual-render.mp4"
+    output.write_bytes(b"manual clip bytes")
+    monkeypatch.setattr("app.api.routes.settings.storage_dir", tmp_path)
+    with sessions.begin() as session:
+        render = ClipRender(
+            candidate_id=None,
+            source_id=source_id,
+            start_seconds=5,
+            end_seconds=25,
+            status="COMPLETED",
+            preferences_json=json.dumps(
+                {"width": 1080, "height": 1920, "aspect_ratio": "9:16"}
+            ),
+            output_path=str(output),
+            file_size_bytes=output.stat().st_size,
+            duration_seconds=20,
+            progress=100,
+        )
+        session.add(render)
+        session.flush()
+        render_id = render.id
+
+    library = client.get("/api/v1/renders/library", params={"project_id": project_id})
+    assert library.status_code == 200
+    item = next(entry for entry in library.json()["items"] if entry["id"] == render_id)
+    assert item["origin"] == "MANUAL"
+    assert item["candidate_id"] is None
+    assert item["transcript"] == ""
+    assert item["start_seconds"] == 5
+    assert item["end_seconds"] == 25
+
+    archive_response = client.post(
+        "/api/v1/renders/archive", json={"render_ids": [render_id]}
+    )
+    assert archive_response.status_code == 200
+    with ZipFile(BytesIO(archive_response.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert archive.read(f"clips/{render_id}.mp4") == b"manual clip bytes"
+    assert manifest["clips"][0]["origin"] == "MANUAL"
+    assert manifest["clips"][0]["candidate"] is None
+    assert manifest["clips"][0]["clip_range"] == {
+        "start_seconds": 5,
+        "end_seconds": 25,
+    }
+
+
+def test_manual_render_retry_preserves_original_range(client_and_sessions) -> None:
+    client, sessions = client_and_sessions
+    _project_id, source_id, _job_id, _candidate_id = add_source_job_candidate(sessions)
+    with sessions.begin() as session:
+        original = ClipRender(
+            candidate_id=None,
+            source_id=source_id,
+            start_seconds=9.5,
+            end_seconds=29.5,
+            status="FAILED",
+            preferences_json=json.dumps(
+                {
+                    "width": 1080,
+                    "height": 1920,
+                    "aspect_ratio": "9:16",
+                    "container": "mp4",
+                    "video_codec": "h264",
+                    "audio_codec": "aac",
+                }
+            ),
+            progress=30,
+            error_message="Synthetic failure",
+        )
+        session.add(original)
+        session.flush()
+        original_id = original.id
+
+    response = client.post(f"/api/v1/renders/{original_id}/retry")
+    assert response.status_code == 202
+    retry = response.json()
+    assert retry["candidate_id"] is None
+    assert retry["source_id"] == source_id
+    assert retry["start_seconds"] == 9.5
+    assert retry["end_seconds"] == 29.5
+    with sessions() as session:
+        preserved = session.get(ClipRender, original_id)
+        assert preserved.status == "FAILED"
+        assert preserved.start_seconds == 9.5
+        assert preserved.end_seconds == 29.5
+
+
+def test_ready_source_video_can_be_streamed_for_browser_preview(
+    client_and_sessions, tmp_path, monkeypatch
+) -> None:
+    client, sessions = client_and_sessions
+    _project_id, source_id, _job_id, _candidate_id = add_source_job_candidate(sessions)
+    media_file = tmp_path / "preview.mp4"
+    media_file.write_bytes(b"preview video bytes")
+    monkeypatch.setattr("app.api.routes.source_path", lambda _path: media_file)
+
+    response = client.get(f"/api/v1/sources/{source_id}/video")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "video/mp4"
+    assert response.content == b"preview video bytes"
+    assert "content-disposition" not in response.headers
+
+    ranged = client.get(
+        f"/api/v1/sources/{source_id}/video", headers={"Range": "bytes=0-6"}
+    )
+    assert ranged.status_code == 206
+    assert ranged.content == b"preview"
+    assert ranged.headers["content-range"] == "bytes 0-6/19"

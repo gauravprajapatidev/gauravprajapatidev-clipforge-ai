@@ -120,3 +120,27 @@ def test_api_restart_keeps_projects_and_jobs() -> None:
             app.dependency_overrides.pop(get_session, None)
             test_engine.dispose()
             settings.database_url = original_url
+
+
+def test_worker_health_reports_missing_and_fresh_heartbeat(
+    client: TestClient, tmp_path, monkeypatch
+) -> None:
+    from app.api import routes
+
+    monkeypatch.setattr(routes.settings, "storage_dir", str(tmp_path))
+    missing = client.get("/api/v1/worker/health")
+    assert missing.status_code == 200
+    assert missing.json() == {
+        "available": False,
+        "status": "unavailable",
+        "last_heartbeat": None,
+    }
+
+    heartbeat = tmp_path / "worker.heartbeat"
+    heartbeat.parent.mkdir(parents=True, exist_ok=True)
+    heartbeat.touch()
+    fresh = client.get("/api/v1/worker/health")
+    assert fresh.status_code == 200
+    assert fresh.json()["available"] is True
+    assert fresh.json()["status"] == "healthy"
+    assert fresh.json()["last_heartbeat"]

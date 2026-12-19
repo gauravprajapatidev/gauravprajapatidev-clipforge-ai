@@ -151,3 +151,71 @@ def test_phase3_database_and_phase4_candidate_rows_upgrade_without_loss() -> Non
                 raise AssertionError("candidate ownership trigger accepted a mismatched source")
         finally:
             connection.close()
+
+
+def test_manual_clip_migration_backfills_existing_candidate_render_snapshots() -> None:
+    with TemporaryDirectory(prefix=".manual-render-migration-", dir=Path.cwd()) as directory:
+        database_path = Path(directory) / "manual-render.db"
+        database_url = f"sqlite:///{database_path.as_posix()}"
+        config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+        command.upgrade(config, "0007_clip_renders")
+
+        project_id = str(uuid4())
+        source_id = str(uuid4())
+        job_id = str(uuid4())
+        candidate_id = str(uuid4())
+        render_id = str(uuid4())
+        connection = sqlite3.connect(database_path)
+        try:
+            connection.execute(
+                "INSERT INTO projects (id, name, status, created_at, updated_at) "
+                "VALUES (?, 'Migration project', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                (project_id,),
+            )
+            connection.execute(
+                "INSERT INTO source_videos "
+                "(id, project_id, source_type, status, stored_path, file_size, bytes_received, updated_at) "
+                "VALUES (?, ?, 'UPLOAD', 'READY', 'sources/legacy.mp4', 10, 10, CURRENT_TIMESTAMP)",
+                (source_id, project_id),
+            )
+            connection.execute(
+                "INSERT INTO processing_jobs "
+                "(id, project_id, source_id, status, progress, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'COMPLETED', 100, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+                (job_id, project_id, source_id),
+            )
+            connection.execute(
+                "INSERT INTO clip_candidates "
+                "(id, job_id, source_id, start_seconds, end_seconds, transcript, "
+                "discovery_source, score, score_signals_json, score_explanations_json, "
+                "score_version, diagnostics_json, review_status) "
+                "VALUES (?, ?, ?, 13.25, 43.75, 'legacy candidate', 'test', 0.8, '{}', '{}', 'v1', '[]', 'KEEP')",
+                (candidate_id, job_id, source_id),
+            )
+            connection.execute(
+                "INSERT INTO clip_renders "
+                "(id, candidate_id, status, preferences_json, progress) "
+                "VALUES (?, ?, 'COMPLETED', '{}', 100)",
+                (render_id, candidate_id),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        command.upgrade(config, "head")
+        connection = sqlite3.connect(database_path)
+        try:
+            row = connection.execute(
+                "SELECT candidate_id, source_id, start_seconds, end_seconds "
+                "FROM clip_renders WHERE id=?",
+                (render_id,),
+            ).fetchone()
+            assert row == (candidate_id, source_id, 13.25, 43.75)
+            columns = {
+                item[1]: item for item in connection.execute("PRAGMA table_info(clip_renders)")
+            }
+            assert columns["candidate_id"][3] == 0
+            assert columns["source_id"][3] == 1
+        finally:
+            connection.close()

@@ -23,6 +23,8 @@ class YtDlpSourceAcquirer:
         progress: Callable[[DownloadProgress], None],
         cancelled: Callable[[], bool],
     ) -> AcquiredSource:
+        if cancelled():
+            raise DownloadCancelled("URL download cancelled")
         try:
             from yt_dlp import YoutubeDL
         except ImportError as error:

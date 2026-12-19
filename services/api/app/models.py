@@ -16,6 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     event,
     func,
+    select,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -231,12 +232,18 @@ class ClipRender(Base):
     __table_args__ = (
         CheckConstraint("status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED')"),
         CheckConstraint("progress >= 0 AND progress <= 100"),
+        CheckConstraint("start_seconds >= 0 AND end_seconds > start_seconds"),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
-    candidate_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("clip_candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    candidate_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("clip_candidates.id", ondelete="CASCADE"), nullable=True, index=True
     )
+    source_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("source_videos.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    start_seconds: Mapped[float] = mapped_column(nullable=False)
+    end_seconds: Mapped[float] = mapped_column(nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="PENDING", index=True)
     preferences_json: Mapped[str] = mapped_column(Text, nullable=False)
     output_path: Mapped[str | None] = mapped_column(Text)
@@ -249,6 +256,29 @@ class ClipRender(Base):
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+def _snapshot_candidate_range(_mapper, connection, target: ClipRender) -> None:
+    """Keep older candidate-render call sites safe while persisting an immutable range."""
+    if not target.candidate_id:
+        return
+    if target.source_id and target.start_seconds is not None and target.end_seconds is not None:
+        return
+    row = connection.execute(
+        select(ClipCandidate.source_id, ClipCandidate.start_seconds, ClipCandidate.end_seconds)
+        .where(ClipCandidate.id == target.candidate_id)
+    ).one_or_none()
+    if row is not None:
+        target.source_id = target.source_id or row.source_id
+        target.start_seconds = (
+            target.start_seconds if target.start_seconds is not None else row.start_seconds
+        )
+        target.end_seconds = (
+            target.end_seconds if target.end_seconds is not None else row.end_seconds
+        )
+
+
+event.listen(ClipRender, "before_insert", _snapshot_candidate_range)
 
 
 _CANDIDATE_OWNER_TRIGGER = """

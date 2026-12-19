@@ -94,6 +94,11 @@ export default function Home() {
     Record<string, ClipRender[]>
   >({});
   const [renderSize, setRenderSize] = useState("1080x1920");
+  const [manualSourceId, setManualSourceId] = useState<string | null>(null);
+  const [manualStart, setManualStart] = useState("0");
+  const [manualEnd, setManualEnd] = useState("30");
+  const [manualRender, setManualRender] = useState<ClipRender | null>(null);
+  const [manualRenderBusy, setManualRenderBusy] = useState(false);
   const [candidateFilter, setCandidateFilter] = useState<
     "ALL" | ClipCandidate["review_status"]
   >("ALL");
@@ -108,6 +113,7 @@ export default function Home() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [urlBusy, setUrlBusy] = useState(false);
   const uploadRequest = useRef<XMLHttpRequest | null>(null);
+  const manualVideoRef = useRef<HTMLVideoElement | null>(null);
   const activeUpload = useRef<string | null>(null);
   const uploadCancelled = useRef(false);
   const [selected, setSelected] = useState<Project | null>(null);
@@ -200,6 +206,27 @@ export default function Home() {
     }, 2000);
     return () => window.clearInterval(timer);
   }, [libraryOffset, libraryProjectId, rendersByCandidate]);
+
+  useEffect(() => {
+    if (!manualRender || !["PENDING", "RUNNING"].includes(manualRender.status))
+      return;
+    const timer = window.setInterval(() => {
+      void api
+        .getClipRender(manualRender.id)
+        .then((updated) => {
+          setManualRender(updated);
+          if (updated.status === "COMPLETED") {
+            setNotice("Manual clip rendered successfully.");
+            void api
+              .listClipLibrary(libraryProjectId || undefined, 50, libraryOffset)
+              .then(setClipLibrary)
+              .catch((cause: unknown) => setError(messageFor(cause)));
+          }
+        })
+        .catch((cause: unknown) => setError(messageFor(cause)));
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [manualRender, libraryOffset, libraryProjectId]);
 
   const refresh = useCallback(async () => {
     try {
@@ -525,12 +552,47 @@ export default function Home() {
     }
   }
 
+  async function createManualClip() {
+    const source = currentSources.find((item) => item.id === manualSourceId);
+    const start = Number(manualStart);
+    const end = Number(manualEnd);
+    if (!source || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+      setError("Enter a valid clip range with an end time after the start time.");
+      return;
+    }
+    if (end - start > 180) {
+      setError("Manual clips cannot exceed 180 seconds.");
+      return;
+    }
+    const [width, height] = renderSize.split("x").map(Number);
+    setManualRenderBusy(true);
+    setError("");
+    try {
+      const render = await api.createManualClipRender(
+        source.id,
+        start,
+        end,
+        width,
+        height,
+        `${width / gcd(width, height)}:${height / gcd(width, height)}`,
+      );
+      setManualRender(render);
+      setNotice("Manual clip queued for rendering.");
+    } catch (cause) {
+      setError(messageFor(cause));
+    } finally {
+      setManualRenderBusy(false);
+    }
+  }
+
   async function cancelRender(render: ClipRender) {
+    const candidateId = render.candidate_id;
+    if (!candidateId) return;
     try {
       const updated = await api.cancelClipRender(render.id);
       setRendersByCandidate((current) => ({
         ...current,
-        [render.candidate_id]: (current[render.candidate_id] ?? []).map(
+        [candidateId]: (current[candidateId] ?? []).map(
           (item) => (item.id === updated.id ? updated : item),
         ),
       }));
@@ -540,11 +602,13 @@ export default function Home() {
   }
 
   async function retryRender(render: ClipRender) {
+    const candidateId = render.candidate_id;
+    if (!candidateId) return;
     try {
       const retry = await api.retryClipRender(render.id);
       setRendersByCandidate((current) => ({
         ...current,
-        [render.candidate_id]: [...(current[render.candidate_id] ?? []), retry],
+        [candidateId]: [...(current[candidateId] ?? []), retry],
       }));
       setNotice("Retry queued. The original render attempt is preserved.");
     } catch (cause) {
@@ -663,7 +727,7 @@ export default function Home() {
                 ? "…"
                 : dashboard?.processing_available
                   ? "Ready"
-                  : "Not set up"
+                  : "Worker offline"
             }
             icon={<Video size={16} />}
           />
@@ -769,7 +833,7 @@ export default function Home() {
                     Select clip
                   </label>
                   <video
-                    aria-label={`Preview ${clip.transcript}`}
+                    aria-label={clip.transcript ? `Preview ${clip.transcript}` : "Preview manual clip"}
                     className="aspect-[9/16] max-h-96 w-full bg-black object-contain"
                     controls
                     preload="metadata"
@@ -778,7 +842,7 @@ export default function Home() {
                   <div className="mt-3 flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-medium text-lime-200">
-                        {clip.project_name}
+                        {clip.project_name} · {clip.origin === "MANUAL" ? "Manual clip" : "AI candidate"}
                       </p>
                       <p className="mt-1 line-clamp-3 text-sm text-slate-300">
                         {clip.transcript}
@@ -1226,14 +1290,99 @@ export default function Home() {
                             </button>
                           )}
                           {source.status === "READY" && (
-                            <button
-                              className="secondary-button ml-auto"
-                              disabled={saving}
-                              onClick={() => void startJob(source)}
-                            >
-                              <Clapperboard size={14} />
-                              Find clips
-                            </button>
+                            <div className="ml-auto flex flex-wrap items-center gap-2">
+                              <button
+                                className="secondary-button"
+                                disabled={saving}
+                                onClick={() => void startJob(source)}
+                              >
+                                <Clapperboard size={14} />
+                                Find clips
+                              </button>
+                              <button
+                                className="secondary-button"
+                                onClick={() => {
+                                  setManualSourceId((current) => current === source.id ? null : source.id);
+                                  setManualStart("0");
+                                  setManualEnd(String(Math.min(source.duration_seconds ?? 30, 30)));
+                                  setManualRender(null);
+                                }}
+                              >
+                                <Video size={14} />
+                                Create clip manually
+                              </button>
+                            </div>
+                          )}
+                          {manualSourceId === source.id && source.status === "READY" && (
+                            <div className="basis-full rounded border border-white/10 bg-black/20 p-3">
+                              <div className="mb-3 flex items-center justify-between gap-3">
+                                <div>
+                                  <h4 className="text-sm font-semibold text-white">Manual clip editor</h4>
+                                  <p className="text-xs text-slate-500">Choose a segment without running AI discovery. Maximum 180 seconds.</p>
+                                </div>
+                                <button className="text-slate-400 hover:text-white" aria-label="Close manual editor" onClick={() => setManualSourceId(null)}><X size={16} /></button>
+                              </div>
+                              <video
+                                className="mb-3 max-h-[420px] w-full bg-black"
+                                controls
+                                preload="metadata"
+                                ref={manualVideoRef}
+                                src={api.sourceVideoUrl(source.id)}
+                                onTimeUpdate={(event) => {
+                                  const end = Number(manualEnd);
+                                  if (Number.isFinite(end) && end > 0 && event.currentTarget.currentTime >= end) {
+                                    event.currentTarget.pause();
+                                  }
+                                }}
+                                onLoadedMetadata={(event) => {
+                                  const duration = event.currentTarget.duration;
+                                  if (Number.isFinite(duration)) {
+                                    setManualEnd((current) => current === "30" ? String(Math.min(duration, 30)) : current);
+                                  }
+                                }}
+                              />
+                              <div className="mb-3 flex flex-wrap gap-2 text-xs">
+                                <button className="text-slate-300 underline underline-offset-4" onClick={() => {
+                                  if (manualVideoRef.current) {
+                                    manualVideoRef.current.currentTime = Number(manualStart) || 0;
+                                    void manualVideoRef.current.play();
+                                  }
+                                }}>Preview selected segment</button>
+                                <button className="text-slate-300 underline underline-offset-4" onClick={() => {
+                                  if (manualVideoRef.current) setManualStart(manualVideoRef.current.currentTime.toFixed(1));
+                                }}>Set start to playhead</button>
+                                <button className="text-slate-300 underline underline-offset-4" onClick={() => {
+                                  if (manualVideoRef.current) setManualEnd(manualVideoRef.current.currentTime.toFixed(1));
+                                }}>Set end to playhead</button>
+                              </div>
+                              <div className="grid gap-3 sm:grid-cols-3">
+                                <label className="field-label">Start (seconds)
+                                  <input className="field-input mt-1" type="number" min="0" step="0.1" value={manualStart} onChange={(event) => setManualStart(event.target.value)} />
+                                </label>
+                                <label className="field-label">End (seconds)
+                                  <input className="field-input mt-1" type="number" min="0.1" step="0.1" max={source.duration_seconds ?? undefined} value={manualEnd} onChange={(event) => setManualEnd(event.target.value)} />
+                                </label>
+                                <div className="flex items-end">
+                                  <button className="primary-button w-full" disabled={manualRenderBusy || !manualStart.trim() || !manualEnd.trim()} onClick={() => void createManualClip()}>
+                                    {manualRenderBusy ? <LoaderCircle className="animate-spin" size={14} /> : <Clapperboard size={14} />}
+                                    Render selected segment
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="mt-2 text-xs text-slate-500">Selected duration: {Number.isFinite(Number(manualStart)) && Number.isFinite(Number(manualEnd)) && Number(manualEnd) > Number(manualStart) ? `${(Number(manualEnd) - Number(manualStart)).toFixed(1)} seconds` : "Invalid range"}</p>
+                              {manualRender && manualRender.source_id === source.id && (
+                                <div className="mt-3 border-t border-white/10 pt-3 text-xs">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-slate-300">Render {manualRender.status.toLowerCase()} {manualRender.status === "RUNNING" ? `${manualRender.progress}%` : ""}</span>
+                                    {manualRender.status === "COMPLETED" && manualRender.download_url && <a className="text-lime-200 underline" href={api.renderDownloadUrl(manualRender.download_url)}>Download MP4</a>}
+                                    {manualRender.status === "FAILED" && <span className="text-rose-300">{manualRender.error_message}</span>}
+                                    {(manualRender.status === "PENDING" || manualRender.status === "RUNNING") && <button className="text-rose-300 underline" onClick={() => void api.cancelClipRender(manualRender.id).then(setManualRender).catch((cause: unknown) => setError(messageFor(cause)))}>Cancel</button>}
+                                    {(manualRender.status === "FAILED" || manualRender.status === "CANCELLED") && <button className="text-lime-200 underline" onClick={() => void api.retryClipRender(manualRender.id).then(setManualRender).catch((cause: unknown) => setError(messageFor(cause)))}>Retry</button>}
+                                  </div>
+                                  {manualRender.status === "COMPLETED" && manualRender.download_url && <video className="mt-3 max-h-80 w-full bg-black" controls preload="metadata" src={api.renderDownloadUrl(manualRender.download_url)} />}
+                                </div>
+                              )}
+                            </div>
                           )}
                           {source.error_message && (
                             <span className="basis-full text-xs text-rose-300">
@@ -1476,6 +1625,18 @@ export default function Home() {
                                       }
                                     >
                                       Discard
+                                    </button>
+                                    <button
+                                      className="text-sky-200 underline underline-offset-4"
+                                      onClick={() => {
+                                        setManualSourceId(candidate.source_id);
+                                        setManualStart(candidate.start_seconds.toFixed(1));
+                                        setManualEnd(candidate.end_seconds.toFixed(1));
+                                        setManualRender(null);
+                                        setNotice("Candidate timestamps loaded into the manual editor. Adjust them before rendering.");
+                                      }}
+                                    >
+                                      Edit range
                                     </button>
                                     <button
                                       className="text-lime-200 underline underline-offset-4"

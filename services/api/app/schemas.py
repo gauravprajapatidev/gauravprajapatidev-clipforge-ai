@@ -174,9 +174,25 @@ class RenderPreferencesInput(BaseModel):
         return self
 
 
+class ManualClipRenderInput(RenderPreferencesInput):
+    start_seconds: float = Field(ge=0, allow_inf_nan=False)
+    end_seconds: float = Field(gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_clip_range(self) -> "ManualClipRenderInput":
+        if self.end_seconds <= self.start_seconds:
+            raise ValueError("end_seconds must be greater than start_seconds")
+        if self.end_seconds - self.start_seconds > 180:
+            raise ValueError("Manual clips cannot exceed 180 seconds")
+        return self
+
+
 class ClipRenderRead(BaseModel):
     id: str
-    candidate_id: str
+    candidate_id: str | None
+    source_id: str
+    start_seconds: float
+    end_seconds: float
     status: Literal["PENDING", "RUNNING", "COMPLETED", "FAILED", "CANCELLED"]
     preferences: dict[str, object]
     file_size_bytes: int | None
@@ -193,6 +209,9 @@ class ClipRenderRead(BaseModel):
         return cls(
             id=render.id,
             candidate_id=render.candidate_id,
+            source_id=render.source_id,
+            start_seconds=render.start_seconds,
+            end_seconds=render.end_seconds,
             status=render.status,
             preferences=json.loads(render.preferences_json),
             file_size_bytes=render.file_size_bytes,
@@ -212,7 +231,8 @@ class ClipLibraryItem(BaseModel):
     id: str
     project_id: str
     project_name: str
-    candidate_id: str
+    origin: Literal["MANUAL", "AI_CANDIDATE"]
+    candidate_id: str | None
     transcript: str
     start_seconds: float
     end_seconds: float

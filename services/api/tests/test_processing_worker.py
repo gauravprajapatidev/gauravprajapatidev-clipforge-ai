@@ -240,7 +240,10 @@ def test_worker_renders_persisted_candidate_and_records_output(tmp_path: Path, m
         render = ClipRender(
             candidate_id=candidate.id,
             status="PENDING",
-            preferences_json='{"width":360,"height":640,"aspect_ratio":"9:16","container":"mp4","video_codec":"h264","audio_codec":"aac"}',
+            preferences_json=(
+                '{"width":360,"height":640,"aspect_ratio":"9:16",'
+                '"container":"mp4","video_codec":"h264","audio_codec":"aac"}'
+            ),
             progress=0,
         )
         session.add(render)
@@ -265,4 +268,66 @@ def test_worker_renders_persisted_candidate_and_records_output(tmp_path: Path, m
         assert rendered.file_size_bytes == len(b"rendered fixture")
         assert rendered.duration_seconds == 3
         assert Path(rendered.output_path).read_bytes() == b"rendered fixture"
+    engine.dispose()
+
+
+def test_worker_renders_manual_clip_from_persisted_source_and_range(
+    tmp_path: Path, monkeypatch
+) -> None:
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(processing_worker, "SessionLocal", sessions)
+    monkeypatch.setattr(processing_worker.settings, "storage_dir", str(tmp_path))
+    source_path = tmp_path / "sources" / "manual.mp4"
+    source_path.parent.mkdir()
+    source_path.write_bytes(b"local fixture")
+    with sessions.begin() as session:
+        project = Project(name="Manual render")
+        session.add(project)
+        session.flush()
+        source = SourceVideo(
+            project_id=project.id,
+            source_type=SourceType.UPLOAD,
+            status=SourceStatus.READY,
+            stored_path="sources/manual.mp4",
+            file_size=13,
+            bytes_received=13,
+        )
+        session.add(source)
+        session.flush()
+        render = ClipRender(
+            candidate_id=None,
+            source_id=source.id,
+            start_seconds=7.5,
+            end_seconds=22.5,
+            status="PENDING",
+            preferences_json=(
+                '{"width":360,"height":640,"aspect_ratio":"9:16",'
+                '"container":"mp4","video_codec":"h264","audio_codec":"aac"}'
+            ),
+            progress=0,
+        )
+        session.add(render)
+        session.flush()
+        render_id = render.id
+
+    class FakeRenderer:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        async def render_vertical(self, _source, start, end, output, _cancelled=None):
+            assert start == 7.5
+            assert end == 22.5
+            output.write_bytes(b"manual rendered fixture")
+            return output
+
+    monkeypatch.setattr(processing_worker, "FFmpegVideoRenderer", FakeRenderer)
+    assert processing_worker.process_one()
+    with sessions() as session:
+        rendered = session.get(ClipRender, render_id)
+        assert rendered.status == "COMPLETED"
+        assert rendered.duration_seconds == 15
+        assert rendered.candidate_id is None
+        assert Path(rendered.output_path).read_bytes() == b"manual rendered fixture"
     engine.dispose()

@@ -2,7 +2,7 @@
 
 ## Current readiness
 
-Phases 5–8 are complete, and the local application workflows are implemented. The project is not fully accepted for unattended use: Phase 4 still needs human audio judgments and an evidence-based Hindi discovery decision; Phase 0/3 still have peak-memory and optional decoder compatibility checks open. The developer guide documents the API, web, and separate transcription-worker run commands. The dashboard processing-availability value is still a placeholder and should not be used as a worker health check.
+Phases 5–8 are complete, and the local application workflows are implemented. The project is not fully accepted for unattended use: Phase 4 still needs human audio judgments and an evidence-based Hindi discovery decision; Phase 0/3 still have peak-memory and optional decoder compatibility checks open. The developer guide documents the API, web, and separate transcription-worker run commands. The dashboard and `/worker/health` now use a periodic worker heartbeat; this confirms process liveness only. Phase 9 manual clipping has been implemented in code but still requires frontend build/E2E and real Windows media acceptance.
 
 Local runtime spot-check (2026-12-18): FFmpeg/FFprobe diagnostics report ready; the isolated worker CLI responds; WhisperX imports from the transcriber environment with Torch 2.8.0+cu128 and CUDA available. This confirms the local dependencies load, but does not replace a fresh end-to-end user-media run or Phase 4 audio acceptance.
 
@@ -174,3 +174,42 @@ Automated Phase 4 verification on 2026-12-18 passed 64 Python tests, Ruff, front
 ## Phase 8: Multi-clip archive export
 
 **Status: COMPLETE.** Users can select library clips and download a validated ZIP containing the MP4s and a metadata manifest. Temporary archives are cleaned up and source outputs remain unchanged. See the [Phase 8 plan](../operations/PHASE8_PLAN.md).
+
+## Phase 9: Manual clipping workspace and operational readiness
+
+**Status:** IMPLEMENTED IN SOURCE; automated backend tests pass. Frontend package checks and real Windows media acceptance remain open.
+
+### Delivered in this implementation
+
+- Added source-video streaming endpoint for browser preview without exposing storage paths.
+- Added a manual source render endpoint that works without a processing job, transcript, or AI candidate. It probes the source, validates the requested range against source duration, and queues the render.
+- Added immutable `source_id`, `start_seconds`, and `end_seconds` snapshots to render attempts. Candidate renders populate these snapshots; retries reuse them.
+- Added Alembic revision `0008_manual_clips`, preserving existing render rows while making candidate provenance optional.
+- Updated the persistent worker to render from the stored source/range snapshot rather than resolving timestamps from a candidate.
+- Updated the clip library and ZIP manifest to include manual renders as well as AI candidate renders.
+- Added a manual clipping editor to the dashboard with source preview, numeric start/end controls, playhead-to-boundary controls, segment preview, output format selection, render status, cancellation, retry, and completed output preview/download. AI candidate ranges can be loaded into this editor for adjustment.
+- Added worker heartbeat writes every two seconds and API/dashboard health reporting with an eight-second staleness threshold.
+- Added `.env.example` and corrected README setup/workflow documentation.
+
+### Verification performed in the implementation environment
+
+- Backend API/worker test suite: **112 passed** (including the cancellation-before-downloader-import regression test).
+- Added tests for manual render creation without an AI candidate, source-duration rejection, invalid ranges, worker processing of manual render snapshots, and worker heartbeat reporting.
+- Python `compileall` passed.
+- File-backed source preview supports HTTP byte-range seeking; the API test verified a `206 Partial Content` response and the requested byte range.
+- A real synthetic FFmpeg smoke render completed: 4.5-second MP4, 360×640, H.264 video, AAC audio, and output duration/dimensions/audio were verified with FFprobe.
+- TypeScript/TSX syntax transpilation passed for the modified page, API client, and Playwright test. A standalone TypeScript check with temporary React/Next module stubs and strict null checking also passed for the page and API client.
+- Full frontend lint, typecheck, production build, and Playwright E2E were not run because the uploaded archive does not include `node_modules` and package installation could not access the network in this environment.
+- Downloader cancellation behavior is tested without importing yt-dlp. A real URL download was not attempted because the yt-dlp download extra is not installed in this environment.
+- The synthetic FFmpeg smoke ran in this Linux implementation environment, not on the user's Windows machine. Browser seeking against an actual source file, CUDA transcription, and complete Windows end-to-end workflow remain unverified.
+
+### Remaining acceptance gates
+
+1. Run `uv run --package clipforge-api alembic -c services/api/alembic.ini upgrade head` against a copy of the existing database and verify existing renders remain available.
+2. Run frontend lint, typecheck, build, and Playwright E2E on Windows with dependencies installed.
+3. Start API, web, and persistent worker; confirm `/api/v1/worker/health` becomes healthy.
+4. Upload a real video, open the manual editor, seek/preview a range, render 9:16 MP4, and verify duration, dimensions, and audio.
+5. Verify retry preserves the exact original source range and ZIP export includes a manual clip.
+6. Complete Phase 4 human audio review before treating AI candidate selection as production-accepted.
+
+Do not describe the project as fully production-accepted until these gates pass.

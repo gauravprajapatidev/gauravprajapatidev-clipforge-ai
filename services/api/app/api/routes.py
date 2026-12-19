@@ -7,6 +7,7 @@ from uuid import UUID
 from zipfile import ZIP_STORED, ZipFile
 
 from clipforge.acquisition.url_safety import UnsafeSourceUrl, validate_source_url
+from clipforge.media.tools import MediaToolchain
 from fastapi import (
     APIRouter,
     BackgroundTasks,
@@ -42,6 +43,7 @@ from app.schemas import (
     ClipLibraryPage,
     ClipRenderRead,
     DashboardRead,
+    ManualClipRenderInput,
     JobCreate,
     JobRead,
     ProjectCreate,
@@ -112,15 +114,9 @@ def delete_project(project_id: UUID, session: Database) -> Response:
     sources = list(
         session.scalars(select(SourceVideo).where(SourceVideo.project_id == str(project_id)))
     )
-    project_candidate_ids = (
-        select(ClipCandidate.id)
-        .join(ProcessingJob, ProcessingJob.id == ClipCandidate.job_id)
-        .where(ProcessingJob.project_id == str(project_id))
-    )
+    project_source_ids = select(SourceVideo.id).where(SourceVideo.project_id == str(project_id))
     renders = list(
-        session.scalars(
-            select(ClipRender).where(ClipRender.candidate_id.in_(project_candidate_ids))
-        )
+        session.scalars(select(ClipRender).where(ClipRender.source_id.in_(project_source_ids)))
     )
     render_root = (Path(settings.storage_dir) / "renders").resolve()
     for render in renders:
@@ -327,6 +323,72 @@ def get_source(source_id: UUID, session: Database) -> SourceVideo:
     return source
 
 
+@router.get("/sources/{source_id}/video")
+def stream_source_video(source_id: UUID, session: Database) -> FileResponse:
+    source = session.get(SourceVideo, str(source_id))
+    if source is None or source.status != SourceStatus.READY or not source.stored_path:
+        raise HTTPException(status_code=404, detail="Ready source video not found")
+    try:
+        path = source_path(source.stored_path)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail="Source video is unavailable") from error
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Source video is unavailable")
+    media_type = {
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".mov": "video/quicktime",
+        ".mkv": "video/x-matroska",
+        ".webm": "video/webm",
+        ".avi": "video/x-msvideo",
+    }.get(path.suffix.casefold(), "application/octet-stream")
+    return FileResponse(path, media_type=media_type)
+
+
+@router.post(
+    "/sources/{source_id}/renders",
+    response_model=ClipRenderRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def create_manual_clip_render(
+    source_id: UUID, payload: ManualClipRenderInput, session: Database
+) -> ClipRender:
+    source = session.get(SourceVideo, str(source_id))
+    if source is None or source.status != SourceStatus.READY or not source.stored_path:
+        raise HTTPException(status_code=404, detail="Ready source video not found")
+    try:
+        media_path = source_path(source.stored_path)
+        if not media_path.is_file():
+            raise HTTPException(status_code=404, detail="Source video is unavailable")
+        media_info = MediaToolchain(settings.ffmpeg_path, settings.ffprobe_path).probe(media_path)
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(
+            status_code=422, detail="Unable to read source video metadata"
+        ) from error
+    if payload.end_seconds > media_info.duration_seconds:
+        raise HTTPException(status_code=422, detail="Clip end exceeds the source video duration")
+    source.duration_seconds = media_info.duration_seconds
+    source.media_metadata_json = media_info.model_dump_json()
+    preferences = RenderPreferencesInput.model_validate(
+        payload.model_dump(exclude={"start_seconds", "end_seconds"})
+    )
+    render = ClipRender(
+        candidate_id=None,
+        source_id=source.id,
+        start_seconds=payload.start_seconds,
+        end_seconds=payload.end_seconds,
+        preferences_json=preferences.model_dump_json(),
+        status="PENDING",
+        progress=0,
+    )
+    session.add(render)
+    session.commit()
+    session.refresh(render)
+    return ClipRenderRead.from_model(render)
+
+
 @router.post("/sources/{source_id}/cancel", response_model=SourceRead)
 def cancel_source(source_id: UUID, session: Database) -> SourceVideo:
     source = session.get(SourceVideo, str(source_id))
@@ -474,6 +536,9 @@ def create_clip_render(
     candidate.review_status = "KEEP"
     render = ClipRender(
         candidate_id=candidate.id,
+        source_id=source.id,
+        start_seconds=candidate.start_seconds,
+        end_seconds=candidate.end_seconds,
         preferences_json=payload.model_dump_json(),
         status="PENDING",
         progress=0,
@@ -505,10 +570,10 @@ def list_clip_library(
     offset: int = Query(default=0, ge=0),
 ) -> ClipLibraryPage:
     statement = (
-        select(ClipRender, ClipCandidate, ProcessingJob, Project)
-        .join(ClipCandidate, ClipRender.candidate_id == ClipCandidate.id)
-        .join(ProcessingJob, ClipCandidate.job_id == ProcessingJob.id)
-        .join(Project, ProcessingJob.project_id == Project.id)
+        select(ClipRender, ClipCandidate, SourceVideo, Project)
+        .outerjoin(ClipCandidate, ClipRender.candidate_id == ClipCandidate.id)
+        .join(SourceVideo, ClipRender.source_id == SourceVideo.id)
+        .join(Project, SourceVideo.project_id == Project.id)
         .where(ClipRender.status == "COMPLETED", ClipRender.output_path.is_not(None))
     )
     if project_id is not None:
@@ -520,7 +585,7 @@ def list_clip_library(
     ).all()
 
     available: list[ClipLibraryItem] = []
-    for render, candidate, _job, project in records:
+    for render, candidate, _source, project in records:
         output = _render_output_file(render)
         if output is None or render.file_size_bytes is None or render.duration_seconds is None:
             continue
@@ -530,10 +595,11 @@ def list_clip_library(
                 id=render.id,
                 project_id=project.id,
                 project_name=project.name,
-                candidate_id=candidate.id,
-                transcript=candidate.transcript,
-                start_seconds=candidate.start_seconds,
-                end_seconds=candidate.end_seconds,
+                origin="AI_CANDIDATE" if candidate else "MANUAL",
+                candidate_id=candidate.id if candidate else None,
+                transcript=candidate.transcript if candidate else "",
+                start_seconds=render.start_seconds,
+                end_seconds=render.end_seconds,
                 duration_seconds=render.duration_seconds,
                 width=int(preferences.get("width", 0)),
                 height=int(preferences.get("height", 0)),
@@ -548,6 +614,14 @@ def list_clip_library(
         limit=limit,
         offset=offset,
     )
+
+
+@router.get("/renders/{render_id}", response_model=ClipRenderRead)
+def get_clip_render(render_id: UUID, session: Database) -> ClipRenderRead:
+    render = session.get(ClipRender, str(render_id))
+    if render is None:
+        raise HTTPException(status_code=404, detail="Render not found")
+    return ClipRenderRead.from_model(render)
 
 
 @router.post("/renders/{render_id}/cancel", response_model=ClipRenderRead)
@@ -586,6 +660,9 @@ def retry_clip_render(render_id: UUID, session: Database) -> ClipRenderRead:
         ) from error
     retry = ClipRender(
         candidate_id=render.candidate_id,
+        source_id=render.source_id,
+        start_seconds=render.start_seconds,
+        end_seconds=render.end_seconds,
         status="PENDING",
         preferences_json=preferences.model_dump_json(),
         progress=0,
@@ -620,19 +697,17 @@ def download_clip_archive(
     session: Database,
 ) -> FileResponse:
     records = session.execute(
-        select(ClipRender, ClipCandidate, ProcessingJob, Project)
-        .join(ClipCandidate, ClipRender.candidate_id == ClipCandidate.id)
-        .join(ProcessingJob, ClipCandidate.job_id == ProcessingJob.id)
-        .join(Project, ProcessingJob.project_id == Project.id)
+        select(ClipRender, ClipCandidate, Project)
+        .outerjoin(ClipCandidate, ClipRender.candidate_id == ClipCandidate.id)
+        .join(SourceVideo, ClipRender.source_id == SourceVideo.id)
+        .join(Project, SourceVideo.project_id == Project.id)
         .where(ClipRender.id.in_([str(render_id) for render_id in payload.render_ids]))
     ).all()
-    by_id = {
-        render.id: (render, candidate, project) for render, candidate, _job, project in records
-    }
+    by_id = {render.id: (render, candidate, project) for render, candidate, project in records}
     if len(by_id) != len(payload.render_ids):
         raise HTTPException(status_code=404, detail="One or more renders were not found")
 
-    selected: list[tuple[ClipRender, ClipCandidate, Project, Path]] = []
+    selected: list[tuple[ClipRender, ClipCandidate | None, Project, Path]] = []
     for render_id in payload.render_ids:
         render, candidate, project = by_id[str(render_id)]
         if render.status != "COMPLETED":
@@ -661,11 +736,14 @@ def download_clip_archive(
                     {
                         "render_id": render.id,
                         "project": {"id": project.id, "name": project.name},
-                        "candidate": {
+                        "origin": "AI_CANDIDATE" if candidate else "MANUAL",
+                        "candidate": ({
                             "id": candidate.id,
                             "transcript": candidate.transcript,
-                            "start_seconds": candidate.start_seconds,
-                            "end_seconds": candidate.end_seconds,
+                        } if candidate else None),
+                        "clip_range": {
+                            "start_seconds": render.start_seconds,
+                            "end_seconds": render.end_seconds,
                         },
                         "output": {
                             "width": int(preferences.get("width", 0)),
@@ -743,14 +821,40 @@ def dashboard(session: Database) -> DashboardRead:
         )
         or 0
     )
+    heartbeat = Path(settings.storage_dir) / "worker.heartbeat"
+    processing_available = False
+    if heartbeat.is_file():
+        try:
+            processing_available = datetime.now(UTC).timestamp() - heartbeat.stat().st_mtime <= 8
+        except OSError:
+            processing_available = False
     return DashboardRead(
         project_count=project_count,
         generated_clip_count=generated_clip_count,
         active_job_count=active_jobs,
-        processing_available=False,
+        processing_available=processing_available,
         recent_projects=[ProjectRead.model_validate(item) for item in projects],
         recent_jobs=[JobRead.model_validate(item) for item in jobs],
     )
+
+
+@router.get("/worker/health", tags=["system"])
+def worker_health() -> dict[str, object]:
+    heartbeat = Path(settings.storage_dir) / "worker.heartbeat"
+    last_heartbeat = None
+    available = False
+    if heartbeat.is_file():
+        try:
+            modified = heartbeat.stat().st_mtime
+            last_heartbeat = datetime.fromtimestamp(modified, UTC).isoformat()
+            available = datetime.now(UTC).timestamp() - modified <= 8
+        except OSError:
+            available = False
+    return {
+        "available": available,
+        "status": "healthy" if available else "unavailable",
+        "last_heartbeat": last_heartbeat,
+    }
 
 
 @router.get("/health", tags=["system"])
@@ -767,5 +871,7 @@ def capabilities() -> dict[str, object]:
         "url_download": True,
         "transcription": True,
         "clip_discovery": True,
+        "manual_clipping": True,
         "rendering": True,
+        "worker_health": True,
     }

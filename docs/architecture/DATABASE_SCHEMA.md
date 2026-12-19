@@ -63,6 +63,23 @@ Allowed state changes are `PENDING -> RUNNING | CANCELLED | FAILED` and `RUNNING
 | `review_status` | text | `PENDING`, `KEEP`, or `DISCARD` |
 | `created_at` | timestamp | Required |
 
+## `clip_renders`
+
+| Column | Type | Rules |
+| --- | --- | --- |
+| `id` | UUID text | Primary key |
+| `candidate_id` | UUID text nullable | Optional FK to an AI candidate; null for a manual clip |
+| `source_id` | UUID text | Required FK to the source video; deleting the source removes its render records |
+| `start_seconds`, `end_seconds` | float | Immutable source-time snapshot for this render attempt; `0 <= start < end` |
+| `status` | text | `PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, or `CANCELLED`; indexed |
+| `preferences_json` | text | MP4/H.264/AAC output dimensions and aspect ratio |
+| `output_path` | relative/absolute internal path | Set only after a validated render completes; never returned directly |
+| `file_size_bytes`, `duration_seconds` | integer/float nullable | Validated output metadata |
+| `progress`, `error_message` | integer/text | Queue progress and optional failure detail |
+| `created_at`, `started_at`, `completed_at` | timestamps | Render-attempt lifecycle |
+
+The source and timestamp snapshot makes manual clips independent of AI candidates and makes retries deterministic even if candidate timestamps are later changed. Candidate-based renders still retain their candidate foreign key for provenance. Both origins use the same persistent worker, render history, library, and ZIP export.
+
 ## Migrations and recovery
 
-Alembic revisions `0001_projects_jobs` through `0006_candidate_ownership` create and extend the project, source, transcript, and candidate tables. Revision `0005` adds diagnostics, score provenance, fingerprints, and uniqueness per job/fingerprint. Revision `0006` adds SQLite triggers that enforce job/source/project ownership for candidate inserts and updates. The API applies pending revisions during startup. SQLite foreign keys and a five-second busy timeout are enabled on API connections.
+Alembic revisions `0001_projects_jobs` through `0008_manual_clips` create and extend the project, source, transcript, candidate, and render tables. Revision `0005` adds diagnostics, score provenance, fingerprints, and uniqueness per job/fingerprint. Revision `0006` adds SQLite triggers that enforce job/source/project ownership for candidate inserts and updates. Revision `0007` adds render attempts. Revision `0008` snapshots source and time bounds on render rows and makes candidate ownership optional for manual renders. The API applies pending revisions during startup. SQLite foreign keys and a five-second busy timeout are enabled on API connections.

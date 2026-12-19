@@ -69,6 +69,6 @@ uv run --package clipforge-api alembic -c services/api/alembic.ini current
 uv run --package clipforge-api alembic -c services/api/alembic.ini upgrade head
 ```
 
-The API, web app, and processing worker are separate runtime processes. URL import uses yt-dlp in the API acquisition task; the processing worker handles analysis, transcription, discovery, and rendering. Run the media diagnostic before submitting a job. The dashboard's processing-availability metric is currently a placeholder and always reports “Not set up”; verify worker operation from the running process and job status instead.
+The API, web app, and processing worker are separate runtime processes. URL import uses yt-dlp in the API acquisition task; the processing worker handles analysis, transcription, discovery, and rendering. Run the media diagnostic before submitting a job. The dashboard processing metric and `GET /api/v1/worker/health` use a worker heartbeat. A healthy heartbeat indicates the worker process is alive; it does not guarantee that media dependencies or a particular job are healthy.
 
 Uploads initialize a source record, then send the raw file body to `PUT /api/v1/sources/{id}/content`. The web client uses XHR to show browser upload progress and can cancel the request. URL import returns an acquisition record immediately and the API reports progress through `GET /api/v1/sources/{id}`. If the API restarts during an acquisition, that in-memory task does not resume; submit the source again after it fails.

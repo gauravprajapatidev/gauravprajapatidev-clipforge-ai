@@ -133,19 +133,17 @@ def process_render_one() -> bool:
         )
         if claimed.rowcount != 1:
             return True
-        render_id, candidate_id = render.id, render.candidate_id
+        render_id, source_id = render.id, render.source_id
+        clip_start, clip_end = render.start_seconds, render.end_seconds
 
     with SessionLocal() as session:
-        candidate = session.get(ClipCandidate, candidate_id)
-        source = session.get(SourceVideo, candidate.source_id) if candidate else None
-        if candidate is None or source is None or not source.stored_path:
-            error = "Render candidate or source is no longer available"
-            candidate_start = candidate_end = None
+        source = session.get(SourceVideo, source_id)
+        if source is None or source.status != SourceStatus.READY or not source.stored_path:
+            error = "Render source is no longer available"
             source_file = None
             preferences = RenderPreferences()
         else:
             error = None
-            candidate_start, candidate_end = candidate.start_seconds, candidate.end_seconds
             source_file = source_path(source.stored_path)
             render = session.get(ClipRender, render_id)
             preferences = RenderPreferences.model_validate_json(render.preferences_json)
@@ -171,7 +169,7 @@ def process_render_one() -> bool:
             MediaToolchain(settings.ffmpeg_path, settings.ffprobe_path), preferences
         )
         asyncio.run(
-            renderer.render_vertical(source_file, candidate_start, candidate_end, output, cancelled)
+            renderer.render_vertical(source_file, clip_start, clip_end, output, cancelled)
         )
         with SessionLocal.begin() as session:
             current = session.get(ClipRender, render_id)
@@ -180,7 +178,7 @@ def process_render_one() -> bool:
                 current.progress = 100
                 current.output_path = str(output.resolve())
                 current.file_size_bytes = output.stat().st_size
-                current.duration_seconds = candidate_end - candidate_start
+                current.duration_seconds = clip_end - clip_start
                 current.completed_at = datetime.now(UTC)
             else:
                 output.unlink(missing_ok=True)
@@ -462,6 +460,17 @@ def process_one() -> bool:
             audio_path.unlink(missing_ok=True)
 
 
+def _write_worker_heartbeat(stop: threading.Event) -> None:
+    heartbeat = Path(settings.storage_dir) / "worker.heartbeat"
+    heartbeat.parent.mkdir(parents=True, exist_ok=True)
+    while not stop.is_set():
+        try:
+            heartbeat.touch()
+        except OSError:
+            logger.exception("Unable to update worker heartbeat")
+        stop.wait(2)
+
+
 def main() -> None:
     import argparse
 
@@ -471,12 +480,22 @@ def main() -> None:
     try:
         with single_worker_lock(Path(settings.storage_dir) / "worker.lock"):
             recover_interrupted_jobs()
-            while True:
-                found = process_one()
-                if args.once:
-                    return
-                if not found:
-                    time.sleep(2)
+            heartbeat_stop = threading.Event()
+            heartbeat_thread = threading.Thread(
+                target=_write_worker_heartbeat, args=(heartbeat_stop,), daemon=True
+            )
+            heartbeat_thread.start()
+            try:
+                while True:
+                    found = process_one()
+                    if args.once:
+                        return
+                    if not found:
+                        time.sleep(2)
+            finally:
+                heartbeat_stop.set()
+                heartbeat_thread.join(timeout=3)
+                (Path(settings.storage_dir) / "worker.heartbeat").unlink(missing_ok=True)
     except RuntimeError as error:
         logger.error("Could not start processing worker: %s", error)
         raise SystemExit(2) from error

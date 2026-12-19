@@ -245,3 +245,120 @@ test("uploads a local video and rejects a non-HTTPS URL", async ({ page }) => {
     page.getByRole("button", { name: new RegExp(projectName) }),
   ).toHaveCount(0);
 });
+
+test("creates a manual clip without running AI discovery", async ({ page }) => {
+  const projectName = `Manual clipping ${Date.now()}`;
+  let renderCompleted = false;
+  let manualSourceId = "manual-source";
+  const renderId = "manual-e2e-render";
+
+  await page.route("**/api/v1/sources/*/video", (route) =>
+    route.fulfill({ status: 200, contentType: "video/mp4", body: Buffer.from([]) }),
+  );
+  await page.route("**/api/v1/sources/*/renders", async (route) => {
+    const sourceId = route.request().url().split("/").at(-2) ?? "manual-source";
+    manualSourceId = sourceId;
+    const request = route.request().postDataJSON() as {
+      start_seconds: number;
+      end_seconds: number;
+      width: number;
+      height: number;
+      aspect_ratio: string;
+    };
+    await route.fulfill({
+      status: 202,
+      json: {
+        id: renderId,
+        candidate_id: null,
+        source_id: sourceId,
+        start_seconds: request.start_seconds,
+        end_seconds: request.end_seconds,
+        status: "PENDING",
+        preferences: {
+          width: request.width,
+          height: request.height,
+          aspect_ratio: request.aspect_ratio,
+          container: "mp4",
+          video_codec: "h264",
+          audio_codec: "aac",
+        },
+        file_size_bytes: null,
+        duration_seconds: null,
+        error_message: null,
+        progress: 0,
+        created_at: new Date().toISOString(),
+        started_at: null,
+        completed_at: null,
+        download_url: null,
+      },
+    });
+  });
+  await page.route(`**/api/v1/renders/${renderId}`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      json: {
+        id: renderId,
+        candidate_id: null,
+        source_id: manualSourceId,
+        start_seconds: 4.5,
+        end_seconds: 24.5,
+        status: renderCompleted ? "COMPLETED" : "PENDING",
+        preferences: { width: 1080, height: 1920, aspect_ratio: "9:16" },
+        file_size_bytes: renderCompleted ? 1024 : null,
+        duration_seconds: renderCompleted ? 20 : null,
+        error_message: null,
+        progress: renderCompleted ? 100 : 0,
+        created_at: new Date().toISOString(),
+        started_at: new Date().toISOString(),
+        completed_at: renderCompleted ? new Date().toISOString() : null,
+        download_url: renderCompleted
+          ? `/api/v1/renders/${renderId}/download`
+          : null,
+      },
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "New project" }).click();
+  const dialog = page.getByRole("dialog", { name: "Create a project" });
+  await dialog.getByLabel("Project name").fill(projectName);
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: new RegExp(projectName) }).click();
+
+  await page.locator("#source-video").setInputFiles({
+    name: "manual-source.mp4",
+    mimeType: "video/mp4",
+    buffer: Buffer.from([
+      0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 1, 2, 3, 4,
+    ]),
+  });
+  await page.getByRole("button", { name: "Upload locally" }).click();
+  await expect(page.getByText("manual-source.mp4")).toBeVisible();
+  await page.getByRole("button", { name: "Create clip manually" }).click();
+
+  await expect(page.getByText("Maximum 180 seconds.")).toBeVisible();
+  await page.getByLabel("Start (seconds)").fill("4.5");
+  await page.getByLabel("End (seconds)").fill("24.5");
+  const renderResponse = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      response.url().includes("/sources/") &&
+      response.url().endsWith("/renders"),
+  );
+  await page.getByRole("button", { name: "Render selected segment" }).click();
+  const queued = await renderResponse;
+  expect(queued.status()).toBe(202);
+  const payload = queued.request().postDataJSON() as {
+    start_seconds: number;
+    end_seconds: number;
+    aspect_ratio: string;
+  };
+  expect(payload.start_seconds).toBe(4.5);
+  expect(payload.end_seconds).toBe(24.5);
+  expect(payload.aspect_ratio).toBe("9:16");
+  await expect(page.getByText("Render pending")).toBeVisible();
+
+  renderCompleted = true;
+  await expect(page.getByText("Render completed")).toBeVisible({ timeout: 5_000 });
+  await expect(page.getByRole("link", { name: "Download MP4" })).toBeVisible();
+});
